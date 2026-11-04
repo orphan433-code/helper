@@ -24,10 +24,15 @@ import { EXTRA_REDIRECT_BINS } from "@/lib/bankBins";
 import { api, apiCall } from "@/lib/api";
 import { useConsole } from "@/store/console";
 import { cn } from "@/lib/utils";
+import { AlifWaitingPanel } from "@/components/AlifWaitingPanel";
 
-export function RunView() {
-  const s = useConsole((st) => st.settings);
-  const patch = useConsole((st) => st.patchSettings);
+export function RunView({ bank = "activ" }: { bank?: "activ" | "alif" }) {
+  const activSettings = useConsole((st) => st.settings);
+  const alifSettings = useConsole((st) => st.alifSettings);
+  const patchActiv = useConsole((st) => st.patchSettings);
+  const patchAlif = useConsole((st) => st.patchAlifSettings);
+  const s = bank === "alif" ? alifSettings ?? activSettings : activSettings;
+  const patch = bank === "alif" ? patchAlif : patchActiv;
   const running = useConsole((st) => st.running);
   const jobMode = useConsole((st) => st.jobMode);
   const waiting = useConsole((st) => st.waitingConfirm);
@@ -93,21 +98,35 @@ export function RunView() {
       (p) => s.pipelineBins[p],
     );
     const selectedCurrencies = s.currencyList.filter((c) => s.currencies[c]);
-    const r = await apiCall(
-      () =>
-        api().save_settings(
-          Math.max(1, s.maxDeals || 1),
-          s.minAmount.trim(),
-          s.maxAmount.trim(),
-          s.allowVisa,
-          s.allowMastercard,
-          Math.max(1, s.emptyPasses || 1),
-          s.fromPending,
-          pipelineBins,
-          selectedCurrencies,
-        ),
-      err,
-    );
+    const saveCall =
+      bank === "alif"
+        ? api().save_alif_settings(
+            Math.max(1, s.maxDeals || 1),
+            s.minAmount.trim(),
+            s.maxAmount.trim(),
+            s.allowVisa,
+            s.allowMastercard,
+            Math.max(1, s.emptyPasses || 1),
+            s.fromPending,
+            pipelineBins,
+            selectedCurrencies,
+            s.pipelineService,
+            s.skipTbc,
+            s.skipBog,
+            s.skipTjk,
+          )
+        : api().save_settings(
+            Math.max(1, s.maxDeals || 1),
+            s.minAmount.trim(),
+            s.maxAmount.trim(),
+            s.allowVisa,
+            s.allowMastercard,
+            Math.max(1, s.emptyPasses || 1),
+            s.fromPending,
+            pipelineBins,
+            selectedCurrencies,
+          );
+    const r = await apiCall(() => saveCall, err);
     if (r && !r.error) {
       setSaveState("saved");
       if (saveTimer.current) window.clearTimeout(saveTimer.current);
@@ -121,6 +140,10 @@ export function RunView() {
     apiCall(() => api().start_login(service), err);
   const setPipelineService = async (next: "hz" | "eze") => {
     if (running || next === s.pipelineService) return;
+    if (bank === "alif") {
+      patch({ pipelineService: next });
+      return;
+    }
     const prev = s.pipelineService;
     patch({ pipelineService: next });
     const result = await apiCall(() => api().save_pipeline_service(next), err);
@@ -130,6 +153,10 @@ export function RunView() {
   };
   const setSkipTbc = async (next: boolean) => {
     if (running || next === s.skipTbc) return;
+    if (bank === "alif") {
+      patch({ skipTbc: next });
+      return;
+    }
     const prev = s.skipTbc;
     patch({ skipTbc: next });
     const result = await apiCall(() => api().save_pipeline_skip_tbc(next), err);
@@ -139,6 +166,10 @@ export function RunView() {
   };
   const setSkipBog = async (next: boolean) => {
     if (running || next === s.skipBog) return;
+    if (bank === "alif") {
+      patch({ skipBog: next });
+      return;
+    }
     const prev = s.skipBog;
     patch({ skipBog: next });
     const result = await apiCall(() => api().save_pipeline_skip_bog(next), err);
@@ -148,6 +179,10 @@ export function RunView() {
   };
   const setSkipTjk = async (next: boolean) => {
     if (running || next === s.skipTjk) return;
+    if (bank === "alif") {
+      patch({ skipTjk: next });
+      return;
+    }
     const prev = s.skipTjk;
     patch({ skipTjk: next });
     const result = await apiCall(() => api().save_pipeline_skip_tjk(next), err);
@@ -156,10 +191,18 @@ export function RunView() {
     }
   };
   const start = async () => {
+    if (bank === "alif" && !alifSettings) {
+      await openDialog({
+        title: "Alif",
+        body: "Настройки ещё грузятся",
+        alert: true,
+      });
+      return;
+    }
     const deals = Math.max(1, Math.min(50, s.maxDeals || 0));
     if (!s.maxDeals || s.maxDeals < 1) {
       await openDialog({
-        title: "Activ",
+        title: bank === "alif" ? "Alif" : "Activ",
         body: "Укажи сколько сделок (1–50)",
         alert: true,
       });
@@ -182,7 +225,7 @@ export function RunView() {
           pipelineBins,
           selectedCurrencies,
           s.pipelineService,
-          undefined,
+          bank,
           s.skipTbc,
           s.skipBog,
           s.skipTjk,
@@ -406,6 +449,11 @@ export function RunView() {
               >
                 Запустить
               </RippleButton>
+              {bank === "alif" && (
+                <p className="text-xs text-muted-foreground">
+                  Alif: «Оплатить» на телефоне, дальше чек или ожидание.
+                </p>
+              )}
 
               {showPipelinePanel && <ProgressPanelView panel={pipeline} mode="pipeline" />}
 
@@ -514,6 +562,7 @@ export function RunView() {
               <p className="text-sm text-muted-foreground">Появятся после переводов</p>
             )}
           </BentoCard>
+          {bank === "alif" && <AlifWaitingPanel />}
         </BentoGrid>
 
         <Dialog open={filtersOpen} onOpenChange={setFiltersOpen}>

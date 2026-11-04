@@ -43,6 +43,23 @@ type Api = {
     skip_bog?: boolean,
     skip_tjk?: boolean,
   ) => Promise<Record<string, unknown>>;
+  save_alif_settings: (
+    max_deals: number,
+    min_amount: string,
+    max_amount: string,
+    allow_visa: boolean,
+    allow_mastercard: boolean,
+    max_empty_list_passes: number,
+    from_pending: boolean,
+    pipeline_bin_prefixes?: string[],
+    currencies?: string[],
+    service?: string,
+    skip_tbc?: boolean,
+    skip_bog?: boolean,
+    skip_tjk?: boolean,
+  ) => Promise<Record<string, unknown>>;
+  alif_waiting_list: () => Promise<Record<string, unknown>>;
+  alif_waiting_cancel: (order_id: string) => Promise<Record<string, unknown>>;
   park_completion_deal: (order_id?: string) => Promise<Record<string, unknown>>;
   start_login: (service?: string) => Promise<Record<string, unknown>>;
   start_accept_names: (

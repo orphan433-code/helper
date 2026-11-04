@@ -310,7 +310,7 @@ type Settings = {
 };
 
 type ConsoleState = {
-  view: "run" | "deals" | "agent" | "log";
+  view: "run" | "alif" | "deals" | "agent" | "log";
   statusText: string;
   statusKind: StatusKind;
   statusLabel: string;
@@ -330,6 +330,7 @@ type ConsoleState = {
   loginEzeChecking: boolean;
   loginTarget: "hz" | "eze";
   settings: Settings;
+  alifSettings: Settings | null;
   pipeline: ProgressPanel;
   receipts: ProgressPanel;
   lastReceiptPreview: Record<string, unknown> | null;
@@ -343,6 +344,7 @@ type ConsoleState = {
   setStatus: (text: string, kind?: StatusKind | string) => void;
   setRunning: (running: boolean, jobMode?: string) => void;
   patchSettings: (p: Partial<Settings>) => void;
+  patchAlifSettings: (p: Partial<Settings>) => void;
   applyState: (state: Record<string, unknown>) => void;
   appendLog: (text: string) => void;
   ingestLogEvents: (events: unknown[]) => void;
@@ -373,8 +375,48 @@ type ConsoleState = {
 
 let logSeq = 0;
 
+function applyAlifSettings(
+  prev: Settings,
+  raw: Record<string, unknown>,
+  currencyList: string[],
+  binList: string[],
+): Settings {
+  const selected = new Set(
+    Array.isArray(raw.currencies)
+      ? raw.currencies.map((c) => String(c || "").toUpperCase())
+      : [],
+  );
+  const currencies: Record<string, boolean> = {};
+  for (const code of currencyList) currencies[code] = selected.has(code);
+  const rawBins =
+    raw.bin_toggles && typeof raw.bin_toggles === "object"
+      ? (raw.bin_toggles as Record<string, boolean>)
+      : {};
+  const pipelineBins: Record<string, boolean> = {};
+  for (const prefix of binList) pipelineBins[prefix] = rawBins[prefix] === true;
+  const service = String(raw.service || "hz").toLowerCase() === "eze" ? "eze" : "hz";
+  return {
+    ...prev,
+    maxDeals: Number(raw.max_deals) || prev.maxDeals || 5,
+    emptyPasses: Number(raw.max_empty_list_passes) || prev.emptyPasses || 2,
+    minAmount: String(raw.min_amount ?? ""),
+    maxAmount: String(raw.max_amount ?? ""),
+    allowVisa: raw.allow_visa !== false,
+    allowMastercard: !!raw.allow_mastercard,
+    currencyList,
+    currencies,
+    fromPending: !!raw.from_pending,
+    pipelineService: service,
+    skipTbc: raw.skip_tbc !== false,
+    skipBog: raw.skip_bog !== false,
+    skipTjk: raw.skip_tjk !== false,
+    pipelineBinList: binList,
+    pipelineBins,
+  };
+}
+
 const VIEW_KEY = "tjs-view";
-const VIEWS = new Set<ConsoleState["view"]>(["run", "deals", "agent", "log"]);
+const VIEWS = new Set<ConsoleState["view"]>(["run", "alif", "deals", "agent", "log"]);
 
 function readView(): ConsoleState["view"] {
   try {
@@ -469,6 +511,7 @@ export const useConsole = create<ConsoleState>((set, get) => ({
     acceptNamesMinAmt: "",
     acceptNamesMaxAmt: "",
   },
+  alifSettings: null,
   pipeline: emptyProgress("Ход работы"),
   receipts: emptyProgress("Чеки"),
   lastReceiptPreview: null,
@@ -534,6 +577,11 @@ export const useConsole = create<ConsoleState>((set, get) => ({
   },
 
   patchSettings: (p) => set({ settings: { ...get().settings, ...p } }),
+
+  patchAlifSettings: (p) => {
+    const prev = get().alifSettings ?? get().settings;
+    set({ alifSettings: { ...prev, ...p } });
+  },
 
   applyState: (state) => {
     const s = get().settings;
@@ -699,6 +747,14 @@ export const useConsole = create<ConsoleState>((set, get) => ({
     }
 
     const patch: Partial<ConsoleState> = { settings: nextSettings };
+    if (state.alif && typeof state.alif === "object") {
+      patch.alifSettings = applyAlifSettings(
+        get().alifSettings ?? nextSettings,
+        state.alif as Record<string, unknown>,
+        nextSettings.currencyList,
+        nextSettings.pipelineBinList,
+      );
+    }
 
     if (has("videos_dir") || has("screens_dir")) {
       patch.mediaDir = String(

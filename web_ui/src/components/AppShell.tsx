@@ -9,6 +9,7 @@ import {
   Settings,
   Sparkles,
   Play,
+  Landmark,
   ArrowLeftRight,
   Users,
 } from "lucide-react";
@@ -27,7 +28,7 @@ import { api, apiCall, serverPost } from "@/lib/api";
 import { useConsole } from "@/store/console";
 import { cn } from "@/lib/utils";
 
-type ViewId = "run" | "deals" | "agent" | "log";
+type ViewId = "run" | "alif" | "deals" | "agent" | "log";
 
 function NavDivider() {
   return <div className="mx-0.5 h-7 w-px shrink-0 bg-border" />;
@@ -281,6 +282,7 @@ export function AppShell() {
 
   const tabs: { id: ViewId; label: string; icon: typeof Play }[] = [
     { id: "run", label: "Activ", icon: Play },
+    { id: "alif", label: "Alif", icon: Landmark },
     { id: "deals", label: "Операции", icon: ArrowLeftRight },
     { id: "agent", label: "Команда", icon: Sparkles },
     { id: "log", label: "Журнал", icon: ScrollText },
@@ -296,7 +298,8 @@ export function AppShell() {
       <div className="relative z-10 mx-auto max-w-6xl px-4 pb-28 pt-5">
         <TopBar />
 
-        {view === "run" && <RunView />}
+        {view === "run" && <RunView bank="activ" />}
+        {view === "alif" && <RunView bank="alif" />}
         {view === "deals" && <DealsView />}
         {view === "agent" && <AgentView />}
         {view === "log" && <LogView />}

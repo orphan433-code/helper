@@ -115,6 +115,41 @@
           skip_bog,
           skip_tjk,
         }),
+      save_alif_settings: (
+        max_deals,
+        min_amount,
+        max_amount,
+        allow_visa,
+        allow_mastercard,
+        max_empty_list_passes,
+        from_pending,
+        pipeline_bin_prefixes,
+        currencies,
+        service,
+        skip_tbc,
+        skip_bog,
+        skip_tjk
+      ) =>
+        apiPost("/api/save_alif_settings", {
+          max_deals,
+          min_amount,
+          max_amount,
+          allow_visa,
+          allow_mastercard,
+          max_empty_list_passes,
+          from_pending: !!from_pending,
+          pipeline_bin_prefixes: Array.isArray(pipeline_bin_prefixes)
+            ? pipeline_bin_prefixes
+            : [],
+          currencies: Array.isArray(currencies) ? currencies : [],
+          service: service || undefined,
+          skip_tbc,
+          skip_bog,
+          skip_tjk,
+        }),
+      alif_waiting_list: () => apiGet("/api/alif_waiting"),
+      alif_waiting_cancel: (order_id) =>
+        apiPost("/api/alif_waiting_cancel", { order_id }),
       park_completion_deal: (order_id) =>
         apiPost("/api/park_completion_deal", { order_id: order_id || "all" }),
       start_login: (service) =>
