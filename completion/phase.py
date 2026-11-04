@@ -118,11 +118,40 @@ def scan_proof_files(
             warn(f"OCR {path.name}: {exc}")
             continue
         if not parsed.recipient_card:
-            debug(f"Пропуск {path.name}: карта не распознана")
+            parsed = _hint_card_from_session(session, parsed)
+        if not parsed.recipient_card:
+            warn(f"Чек {path.name}: карту не прочитал — пропускаю")
             continue
         debug(f"Скан {path.name} → карта {parsed.recipient_card}")
         results.append(parsed)
     return results
+
+
+def _hint_card_from_session(
+    session: CompletionSession, parsed: ReceiptParseResult
+) -> ReceiptParseResult:
+    """Если маску OCR смазал, а last4 одной ждущей сделки в тексте есть — берём её."""
+    blob = parsed.raw_text or ""
+    if not blob:
+        return parsed
+    hits = [
+        deal
+        for deal in session.deals
+        if deal.state == DealCompletionState.AWAITING_PROOF
+        and len(deal.account_digits) >= 4
+        and deal.account_digits[-4:] in blob
+    ]
+    if len(hits) != 1:
+        return parsed
+    digits = hits[0].account_digits
+    return ReceiptParseResult(
+        path=parsed.path,
+        recipient_card=digits,
+        success=parsed.success,
+        raw_text=parsed.raw_text,
+        prefix_digits=digits[:-4],
+        last4=digits[-4:],
+    )
 
 
 def match_proofs_to_deals(

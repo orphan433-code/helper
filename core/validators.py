@@ -229,6 +229,12 @@ def _normalize_holder_separators(raw: str) -> str:
     return " ".join(p for p in parts if p)
 
 
+def first_two_holder_words(raw: str) -> str:
+    """В поля банка только первые два слова. Отчество и хвост отсекаем."""
+    parts = [p for p in str(raw or "").split() if p]
+    return " ".join(parts[:2])
+
+
 def sanitize_holder_name_for_bank(raw: str) -> str:
     """
     Activ Bank: UPPERCASE + не больше 2 гласных/согласных подряд
@@ -236,8 +242,9 @@ def sanitize_holder_name_for_bank(raw: str) -> str:
     + схлопываем повтор слога (NANA → NA, NONO → NO).
     Hardware-ввод жмёт Shift на заглавные.
     Плюсы/URL-мусор режем до правил банка.
+    Три и больше слов — оставляем первые два.
     """
-    name = _normalize_holder_separators(raw)
+    name = first_two_holder_words(_normalize_holder_separators(raw))
     if not name:
         return ""
     parts = (_sanitize_name_part(part) for part in name.split())

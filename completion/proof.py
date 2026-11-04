@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import subprocess
 import time
 from pathlib import Path
 
@@ -100,8 +101,37 @@ def validate_proof_file(path: Path) -> bool:
     return bool(parsed.recipient_card)
 
 
-_PROOF_EXTS = {".png", ".jpg", ".jpeg", ".webp"}
+_PROOF_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".heic"}
 _VIDEO_EXTS = {".mp4", ".mov", ".webm", ".m4v"}
+_MTIME_SLACK_SEC = 3.0
+_WRITE_SETTLE_SEC = 1.0
+
+
+def _raster_proof(path: Path) -> Path | None:
+    """HEIC с телефона OCR не читает — конвертим в PNG через sips."""
+    if path.suffix.lower() != ".heic":
+        return path
+    dest = path.with_suffix(".png")
+    try:
+        if dest.is_file() and dest.stat().st_size > 0:
+            return dest
+    except OSError:
+        return None
+    try:
+        proc = subprocess.run(
+            ["sips", "-s", "format", "png", str(path), "--out", str(dest)],
+            check=False,
+            capture_output=True,
+            timeout=20,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if proc.returncode != 0 or not dest.is_file():
+        return None
+    try:
+        return dest if dest.stat().st_size > 0 else None
+    except OSError:
+        return None
 
 
 def _sync_from_phone(*, kind: str, since_ts: float) -> None:
@@ -127,6 +157,8 @@ def _list_new_media_files(
     if not folder.is_dir():
         return paths
 
+    now = time.time()
+    floor = (since_ts - _MTIME_SLACK_SEC) if since_ts else 0.0
     for path in folder.iterdir():
         if not path.is_file() or path.suffix.lower() not in exts:
             continue
@@ -135,9 +167,23 @@ def _list_new_media_files(
         resolved = str(path.resolve())
         if resolved in used:
             continue
-        if since_ts and path.stat().st_mtime < since_ts:
+        try:
+            st = path.stat()
+        except OSError:
             continue
-        paths.append(path)
+        if st.st_size <= 0:
+            continue
+        if floor and st.st_mtime < floor:
+            continue
+        # Второй скрин часто ещё пишется, пока превью уже сканит папку.
+        if now - st.st_mtime < _WRITE_SETTLE_SEC:
+            continue
+        raster = _raster_proof(path) if path.suffix.lower() == ".heic" else path
+        if raster is None:
+            continue
+        if str(raster.resolve()) in used:
+            continue
+        paths.append(raster)
 
     return sorted(paths, key=lambda p: p.stat().st_mtime)
 

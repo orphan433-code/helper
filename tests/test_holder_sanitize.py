@@ -29,12 +29,22 @@ class HolderPlusTests(unittest.TestCase):
     def test_underscores_and_slashes(self) -> None:
         self.assertEqual(
             sanitize_holder_name_for_bank("IVAN_PETROV/SIDOR"),
-            "IVAN PETROV SIDOR",
+            "IVAN PETROV",
         )
 
     def test_plain_name_unchanged_rules(self) -> None:
         self.assertEqual(
             sanitize_holder_name_for_bank("IVAN PETROV"),
+            "IVAN PETROV",
+        )
+
+    def test_drops_patronymic_and_tail(self) -> None:
+        self.assertEqual(
+            sanitize_holder_name_for_bank("Абрамов Евгений Романович"),
+            "АБРАМОВ ЕВГЕНИЙ",
+        )
+        self.assertEqual(
+            sanitize_holder_name_for_bank("IVAN PETROV SIDOROVICH EXTRA"),
             "IVAN PETROV",
         )
 

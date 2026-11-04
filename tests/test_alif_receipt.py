@@ -63,6 +63,10 @@ class ActivReceiptTests(unittest.TestCase):
         self.assertTrue(is_success_receipt(_ACTIV_HITS, raw))
         set_payout_bank("activ")
         self.assertEqual(holder_for_bank("ANNA LEE"), "NA LEE")
+        self.assertEqual(
+            holder_for_bank("IVAN PETROV SIDOROVICH"),
+            "IVAN PETROV",
+        )
 
     def test_activ_scan_still_pulls_phone(self) -> None:
         import device.phone_media as phone_media
@@ -236,7 +240,15 @@ class AlifReceiptTests(unittest.TestCase):
             ("ALEXANDER", "VASILOVSKIY"),
         )
         self.assertEqual(split_alif_name("ANNA"), ("ANNA", "ANNA"))
+        self.assertEqual(
+            split_alif_name("Абрамов Евгений Романович"),
+            ("Абрамов", "Евгений"),
+        )
         self.assertEqual(holder_for_bank("ANNA LEE"), "ANNA LEE")
+        self.assertEqual(
+            holder_for_bank("Абрамов Евгений Романович"),
+            "Абрамов Евгений",
+        )
         tile = [
             _hit("На", 80, 420),
             _hit("карту", 82, 444),

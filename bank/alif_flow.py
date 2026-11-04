@@ -121,13 +121,13 @@ def existing_recipient_names(hits: list[OcrHit]) -> tuple[str, str]:
 
 
 def split_alif_name(raw: str) -> tuple[str, str]:
-    """Два поля, порядок не важен. Одно слово кладём в оба."""
+    """Два поля, порядок не важен. Одно слово кладём в оба. Третье отсекаем."""
     parts = [part for part in (raw or "").split() if part]
     if not parts:
         return "", ""
     if len(parts) == 1:
         return parts[0], parts[0]
-    return parts[0], " ".join(parts[1:])
+    return parts[0], parts[1]
 
 
 def _timeout() -> float:

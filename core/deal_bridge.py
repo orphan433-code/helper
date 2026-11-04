@@ -8,16 +8,23 @@ from pathlib import Path
 from bank.form import TransferFormData
 from core.models import TzkDeal
 from core.paths import RUNTIME_DIR
-from core.validators import PanicError, sanitize_holder_name_for_bank
+from core.validators import (
+    PanicError,
+    first_two_holder_words,
+    sanitize_holder_name_for_bank,
+)
 
 PENDING_DEAL_PATH = RUNTIME_DIR / "pending_deal.json"
 
 
 def holder_for_bank(raw: str) -> str:
-    """Activ режет ФИО под правила банка. Alif принимает имя как пришло."""
+    """Activ режет ФИО под правила банка. Alif принимает имя как пришло.
+
+    Отчество не вводим: везде только первые два слова.
+    """
     from core.payout_bank import is_alif
 
-    text = " ".join((raw or "").split())
+    text = first_two_holder_words(" ".join((raw or "").split()))
     if is_alif():
         return text
     return sanitize_holder_name_for_bank(text)

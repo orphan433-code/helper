@@ -285,6 +285,40 @@ def ensure_media_dirs(*, serial: str | None = None) -> PhoneMediaDirs:
     return detect_phone_media_dirs(serial=serial)
 
 
+def _remote_size(remote_path: str, *, serial: str | None = None) -> int | None:
+    out = _shell(
+        f'stat -c %s "{remote_path}" 2>/dev/null || stat -f %z "{remote_path}" 2>/dev/null',
+        serial=serial,
+    )
+    text = (out or "").strip().splitlines()
+    if not text:
+        return None
+    try:
+        size = int(text[0].strip())
+    except ValueError:
+        return None
+    return size if size > 0 else None
+
+
+def _local_needs_repull(
+    dest: Path,
+    remote_path: str,
+    *,
+    serial: str | None = None,
+) -> bool:
+    """Первый pull второго скрина часто хватает недописанный файл."""
+    try:
+        local = dest.stat().st_size
+    except OSError:
+        return True
+    if local <= 0:
+        return True
+    remote = _remote_size(remote_path, serial=serial)
+    if remote is None:
+        return False
+    return local + 64 < remote
+
+
 def _pull_remote_file(
     remote_path: str,
     local_path: Path,
@@ -332,11 +366,14 @@ def pull_new_phone_media(
         if not name or name.startswith("."):
             continue
         dest = local_dir / name
-        if dest.is_file():
-            # уже тянули — не перезаписываем, отдаём как кандидат
+        if dest.is_file() and not _local_needs_repull(dest, full, serial=resolved):
             pulled.append(dest)
             continue
         if _pull_remote_file(full, dest, serial=resolved):
+            try:
+                dest.touch()
+            except OSError:
+                pass
             pulled.append(dest)
 
     return sorted(pulled, key=lambda p: p.stat().st_mtime)
