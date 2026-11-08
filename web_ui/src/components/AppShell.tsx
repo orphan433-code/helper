@@ -19,7 +19,11 @@ import { DealsView } from "@/components/DealsView";
 import { AgentView } from "@/components/AgentView";
 import { LogView } from "@/components/LogView";
 import { RecoveryDialog } from "@/components/RecoveryDialog";
-import { RatesConfirmDialog, DryStopDialog } from "@/components/RatesConfirmDialog";
+import {
+  RatesConfirmDialog,
+  DryStopDialog,
+  AlifPayConfirmDialog,
+} from "@/components/RatesConfirmDialog";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { BusyOverlay } from "@/components/BusyOverlay";
 import { ResultOverlay } from "@/components/ResultOverlay";
@@ -309,6 +313,7 @@ export function AppShell() {
       <ResultOverlay />
       <RecoveryDialog />
       <RatesConfirmDialog />
+      <AlifPayConfirmDialog />
       <DryStopDialog />
       <ConfirmDialog />
       <SettingsBundleDialog open={bundleOpen} onOpenChange={setBundleOpen} />

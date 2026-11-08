@@ -72,7 +72,7 @@ def _deal_to_ui(deal: SessionDeal) -> dict[str, Any]:
         "has_video": bool(deal.video_path),
         "file_name": Path(deal.proof_path).name if deal.proof_path else "",
         "error": deal.error or "",
-        "hint": "пропуск — Отмена" if ui_state == "skipped" else "",
+        "hint": "",
         "can_cancel": False,
         "can_retry": False,
     }
@@ -105,22 +105,30 @@ def notify_completion_progress(
     failed = sum(1 for d in shown if d.state.value == "failed")
     total = len(shown)
     deals_ui = []
+    alif = str(getattr(session, "payout_bank", "") or "").strip().lower() == "alif"
+    if not alif:
+        from core.payout_bank import is_alif
+
+        alif = is_alif()
     for d in shown:
         row = _deal_to_ui(d)
         has_id = bool(d.order_id)
         no_proof = not d.proof_path
-        # Пропуск виден сразу, с «Отмена». У остальных «Отмена» после первого скана.
+        # Activ: пропуск сразу с «Отмена», остальные — после первого скана.
+        # Alif: без чека не отменяем — ждём или «В ожидание», отмена оттуда.
         unlock = session.cancel_unlocked
         if d.state.value == "skipped":
             row["can_cancel"] = bool(has_id)
+            row["hint"] = "пропуск — Отмена"
+        elif alif and d.state.value == "awaiting_proof" and no_proof:
+            row["can_cancel"] = False
+            row["hint"] = "без чека — ждём"
         elif d.state.value in ("awaiting_proof", "failed") and no_proof:
             row["can_cancel"] = bool(unlock and has_id)
         else:
             row["can_cancel"] = False
-        from core.payout_bank import is_alif
-
         row["can_park"] = bool(
-            is_alif()
+            alif
             and has_id
             and no_proof
             and d.state.value == "awaiting_proof"

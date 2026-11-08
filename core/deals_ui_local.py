@@ -38,9 +38,17 @@ def _pipeline_block() -> dict[str, Any]:
     }
 
 
+def _alif_block() -> dict[str, Any]:
+    block = _pipeline_block()
+    # usd: в банк I give USD. tjs: в банк строку Alif USD (сомони).
+    block["pay_currency"] = "usd"
+    block["dry_stop_before_pay"] = False
+    return block
+
+
 _DEFAULT: dict[str, Any] = {
     "pipeline": _pipeline_block(),
-    "alif": _pipeline_block(),
+    "alif": _alif_block(),
     "redirect": {
         "skip_bog": False,
         "visa_only": False,
@@ -135,6 +143,16 @@ def alif_saved_block() -> dict[str, Any]:
     return block if isinstance(block, dict) else {}
 
 
+def normalize_alif_pay_currency(raw: object) -> str:
+    key = str(raw or "").strip().lower()
+    return "tjs" if key == "tjs" else "usd"
+
+
+def alif_pay_currency() -> str:
+    """Чем платим в Alif: usd = I give, tjs = сомони с Alif USD."""
+    return normalize_alif_pay_currency(alif_saved_block().get("pay_currency"))
+
+
 def _bin_prefixes(block: dict[str, Any]) -> list[str]:
     raw = block.get("bin_toggles")
     if not isinstance(raw, dict):
@@ -161,6 +179,13 @@ def pipeline_saved_service() -> str:
 def pipeline_ui_dry_stop() -> bool:
     """Тест: форма + сверка, без «Подтвердить и перевести» / SMS."""
     return bool(_run_block().get("dry_stop_before_pay"))
+
+
+def dry_stop_limits_to_one_deal() -> bool:
+    """Activ EZE-тест: одна сделка. Alif сверка лимит из UI не режет."""
+    from core.payout_bank import is_alif
+
+    return pipeline_ui_dry_stop() and not is_alif()
 
 
 def pipeline_saved_dry_stop() -> bool:

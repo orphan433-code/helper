@@ -854,7 +854,12 @@ async def scan_and_complete_once(
         if failed_n:
             parts.append(f"ошибка — Повторить ({failed_n})")
         if still_awaiting:
-            parts.append("без файла — Отмена")
+            from core.payout_bank import is_alif
+
+            if is_alif():
+                parts.append("без чека — ждём, потом «В ожидание»")
+            else:
+                parts.append("без файла — Отмена")
         if skipped_n:
             parts.append(f"пропуск — Отмена ({skipped_n})")
         notify_completion_progress(
@@ -866,11 +871,10 @@ async def scan_and_complete_once(
     return len(matches)
 
 
-def _park_record(deal: SessionDeal, *, video_min_usdt: float) -> dict[str, Any]:
+def _park_record(deal: SessionDeal) -> dict[str, Any]:
     from core.deals_ui_local import pipeline_ui_service
 
     digits = "".join(ch for ch in (deal.account_digits or "") if ch.isdigit())
-    amount = float(deal.amount_usdt or 0)
     return {
         "order_id": deal.order_id,
         "task_id": deal.task_id,
@@ -882,7 +886,7 @@ def _park_record(deal: SessionDeal, *, video_min_usdt: float) -> dict[str, Any]:
         "amount_target": deal.amount_target,
         "amount_usdt": deal.amount_usdt,
         "give_fiat": deal.give_fiat,
-        "needs_video": amount > float(video_min_usdt),
+        "needs_video": bool(deal.needs_video),
         "ledger": deal.ledger or {},
         "service": pipeline_ui_service(),
     }
@@ -919,7 +923,7 @@ async def _park_alif_deals(
         if deal.state != DealCompletionState.AWAITING_PROOF or deal.proof_path:
             warn(f"#{deal.index}: в ожидание не ушла (уже есть чек или другой статус)")
             continue
-        park_waiting(_park_record(deal, video_min_usdt=session.video_min_usdt))
+        park_waiting(_park_record(deal))
         deal.state = DealCompletionState.PARKED
         parked += 1
         info(
@@ -1171,7 +1175,10 @@ async def _run_completion_phase_body(
         from core.payout_bank import is_alif
 
         if is_alif():
-            info("Alif: «Загрузить» забирает чеки из папки, без чека — в ожидание")
+            info(
+                "Alif: «Загрузить» крепит чек. Нет чека — ждём. "
+                "Отмена только из ожидания, не сразу"
+            )
         else:
             info("После скана: без чека — «Отмена»; ошибка с чеком — «Повторить»")
     if n_skipped:
@@ -1236,6 +1243,8 @@ async def _run_completion_phase_body(
         raise_if_stopped()
 
         kind = _normalize_confirm_kind(confirm_kind or "receipts")
+        if kind in ("alif_pay", "login", "dry_stop"):
+            continue
         if kind.startswith("park:"):
             target = kind.split(":", 1)[1].strip()
             await _park_alif_deals(session, target)
@@ -1302,10 +1311,6 @@ async def _run_completion_phase_body(
             page_by_order=page_by_order,
             cfg=cfg,
         )
-        from core.payout_bank import is_alif
-
-        if is_alif():
-            await _park_alif_deals(session, "all", quiet_empty=True)
         print_session_status(session)
 
     done = session.completed_count()

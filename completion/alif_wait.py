@@ -92,6 +92,18 @@ def _save(rows: list[dict[str, Any]]) -> None:
     )
 
 
+def waiting_needs_video(row: dict[str, Any] | None) -> bool:
+    """Easy — только чек, как в основном флоу. HZ крупная — чек+видео."""
+    data = row or {}
+    service = str(data.get("service") or "").strip().lower()
+    ledger = data.get("ledger") if isinstance(data.get("ledger"), dict) else {}
+    source = str(ledger.get("source") or "").strip().lower()
+    host = str(ledger.get("service") or "").strip().lower()
+    if service in {"eze", "easy", "easysend"} or host == "eze" or source == "eze_ocr":
+        return False
+    return bool(data.get("needs_video"))
+
+
 def list_waiting() -> list[dict[str, Any]]:
     return _load()
 

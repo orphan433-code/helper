@@ -225,7 +225,6 @@ async def prime_hz_ledger(
         f"(профиль {profile.name}, банк {widget_bank})"
     )
     posted = False
-    keys_json = json.dumps(list(_TOKEN_KEYS))
     timing = parse_human_timing(cfg)
     zoom = browser_cfg.get("page_zoom")
     prime_attempts = 4
@@ -262,16 +261,10 @@ async def prime_hz_ledger(
                     ledger_posts.append(rec)
 
             page.on("response", _on_response)
+            # Не затираем JWT профиля кэшем — иначе живая сессия падает в 401,
+            # а Approve в кабинете уже «съеден» ретраями.
             await page.add_init_script(
                 f"""() => {{
-                    const tok = {json.dumps(token)};
-                    const keys = {keys_json};
-                    for (const k of keys) {{
-                        try {{
-                            localStorage.setItem(k, tok);
-                            sessionStorage.setItem(k, tok);
-                        }} catch (e) {{}}
-                    }}
                     try {{
                         localStorage.setItem("hz_bank", {json.dumps(widget_bank)});
                         if ({json.dumps(widget_bank)} === "alif") {{
@@ -323,70 +316,46 @@ async def prime_hz_ledger(
                     info("hz-calc: виджет на странице")
                 except Exception:
                     warn(f"hz-calc: #hz-calc нет, url={page.url}")
-
-                from core.payout_bank import is_alif
-
-                if is_alif():
-                    mark = len(ledger_posts)
-                    posted = False
-                    from platcore.card import select_alif_hz_calc
-
-                    await select_alif_hz_calc(page)
-                    for _ in range(60):
-                        fresh = [
-                            item
-                            for item in ledger_posts[mark:]
-                            if item.get("tjs")
-                            and str(item.get("bank") or "alif").lower() == "alif"
-                        ]
-                        if fresh:
-                            posted = True
-                            info(
-                                f"hz-calc: Alif ledger {fresh[-1].get('tjs')} TJS, "
-                                f"give {fresh[-1].get('give_amt')} "
-                                f"{str(fresh[-1].get('give_cur') or '').upper()}"
-                            )
-                            break
-                        await page.wait_for_timeout(200)
-                else:
-                    mark = len(ledger_posts)
-                    posted = False
-                    from platcore.card import select_activ_hz_calc
-
-                    await select_activ_hz_calc(page)
-                    for _ in range(60):
-                        fresh = [
-                            item
-                            for item in ledger_posts[mark:]
-                            if item.get("tjs")
-                            and str(item.get("bank") or "").lower() == "activ"
-                        ]
-                        if fresh:
-                            posted = True
-                            info(
-                                f"hz-calc: Activ ledger {fresh[-1].get('tjs')} TJS, "
-                                f"give {fresh[-1].get('give_amt')} "
-                                f"{str(fresh[-1].get('give_cur') or '').upper()}"
-                            )
-                            break
-                        await page.wait_for_timeout(200)
-
-                if posted:
-                    await page.wait_for_timeout(800)
+                    if attempt < prime_attempts:
+                        continue
                     break
 
-                warn(
-                    f"hz-calc: POST не ушёл "
-                    f"({attempt}/{prime_attempts}) — ещё раз"
-                )
-                if attempt < prime_attempts:
+                try:
+                    from core.payout_bank import is_alif
+
+                    if is_alif():
+                        from platcore.card import select_alif_hz_calc
+
+                        await select_alif_hz_calc(page)
+                    else:
+                        from platcore.card import select_activ_hz_calc
+
+                        await select_activ_hz_calc(page)
+                    posted = True
+                    info("hz-calc: виджет готов — ledger с GET, Approve ещё раз не жму")
                     await page.wait_for_timeout(400)
+                    break
+                except Exception as exc:
+                    warn(
+                        f"hz-calc: вкладка не встала "
+                        f"({attempt}/{prime_attempts}: {exc})"
+                    )
+                    if attempt < prime_attempts:
+                        await page.wait_for_timeout(400)
+                        continue
+                    break
         finally:
+            try:
+                live = await capture_token_from_page(page)
+                if live:
+                    _save_token(live, service=service_from_url(base_url))
+            except Exception:
+                pass
             await context.close()
     if posted:
-        info("hz-calc: POST /_hz/ledger ушёл")
+        info("hz-calc: виджет готов, суммы возьму с GET /_hz/ledger")
     else:
-        warn("hz-calc: POST не ушёл после ретраев")
+        warn("hz-calc: виджет не собрался — GET ledger может быть пустой")
     return posted
 
 

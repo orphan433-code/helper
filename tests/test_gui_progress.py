@@ -159,6 +159,42 @@ class GuiProgressTests(unittest.TestCase):
         self.assertFalse(deals[1]["can_cancel"])
         self.assertEqual(received[0]["total"], 2)
 
+    def test_alif_awaiting_has_park_not_cancel(self) -> None:
+        received: list[dict] = []
+        session = CompletionSession(
+            cancel_unlocked=True,
+            payout_bank="alif",
+            deals=[
+                SessionDeal(
+                    index=1,
+                    order_id="alif-1",
+                    account_digits="1111222233334444",
+                    holder_name="WAIT",
+                    state=DealCompletionState.AWAITING_PROOF,
+                ),
+                SessionDeal(
+                    index=2,
+                    order_id="skip-2",
+                    account_digits="5555666677778888",
+                    state=DealCompletionState.SKIPPED,
+                    error="Перевод не выполнен",
+                ),
+            ],
+        )
+        set_completion_progress_handler(received.append)
+        try:
+            notify_completion_progress(session, phase="waiting", allow_cancel=True)
+        finally:
+            set_completion_progress_handler(None)
+
+        deals = received[0]["deals"]
+        self.assertEqual(deals[0]["state"], "pending")
+        self.assertTrue(deals[0]["can_park"])
+        self.assertFalse(deals[0]["can_cancel"])
+        self.assertEqual(deals[0]["hint"], "без чека — ждём")
+        self.assertTrue(deals[1]["can_cancel"])
+        self.assertFalse(deals[1]["can_park"])
+
     def test_next_ui_index_keeps_skipped_row(self) -> None:
         tracker = PipelineProgressTracker(total=2)
         tracker.mark_skipped(1, "Перевод не выполнен")

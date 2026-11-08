@@ -480,6 +480,8 @@ def create_app() -> Any:
             skip_tbc=body.get("skip_tbc"),
             skip_bog=body.get("skip_bog"),
             skip_tjk=body.get("skip_tjk"),
+            pay_currency=body.get("pay_currency"),
+            dry_stop_before_pay=body.get("dry_stop_before_pay"),
         )
 
     @app.post("/api/start_pipeline")
@@ -500,6 +502,8 @@ def create_app() -> Any:
             skip_tbc=body.get("skip_tbc"),
             skip_bog=body.get("skip_bog"),
             skip_tjk=body.get("skip_tjk"),
+            pay_currency=body.get("pay_currency"),
+            dry_stop_before_pay=body.get("dry_stop_before_pay"),
         )
 
     @app.post("/api/start_accept_names")

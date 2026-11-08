@@ -1,7 +1,7 @@
 """Оплата в приложении Alif. Activ сюда не заходит.
 
-После сверки карты и USD скрипт ждёт «Оплатить», жмёт её, потом «На главную»,
-снимает экран успеха и идёт дальше (закрытие, чек, генерация).
+После сверки: модалка → «Оплатить». «На главную» жмём если видна, иначе
+всё равно идём ждать чек: платёж у Alif может уйти с задержкой.
 """
 
 from __future__ import annotations
@@ -11,7 +11,6 @@ import time
 
 from bank.form import (
     BankFormError,
-    BankPostPaymentError,
     TransferFormData,
     find_expected_credit_amount_anywhere,
     format_tjs_input,
@@ -25,7 +24,12 @@ from device.input_device import ime_done
 from device.ocr import OcrHit
 
 # True: после сверки карты и USD сами ждём «Оплатить» и жмём её.
+# Если dry_stop — сначала модалка в UI (Дальше / Отменить).
 ALIF_TAP_PAY = True
+
+
+class AlifPayConfirm(Exception):
+    """Сверка ок. Ждём Дальше/Отменить в UI, потом жмём «Оплатить» или нет."""
 
 _FIELD_DY = 48.0
 
@@ -63,6 +67,41 @@ _HINT_MARKERS = (
     "иначе",
     "перевод",
 )
+_NOT_A_NAME = {
+    "visa",
+    "usd",
+    "tjs",
+    "alif",
+    "sms",
+    "ok",
+    "mc",
+    "mastercard",
+    "карта",
+    "сумма",
+    "оплатить",
+    "продолжить",
+    "как",
+    "его",
+    "ее",
+    "её",
+    "для",
+    "или",
+    "при",
+    "без",
+    "все",
+    "это",
+    "the",
+    "and",
+    "for",
+    "not",
+    "you",
+    "fio",
+    "фио",
+}
+
+
+def _letters_only(text: str) -> str:
+    return re.sub(r"[^a-zа-яё]", "", (text or "").casefold().replace("ё", "е"))
 
 
 def _filled_name(text: str) -> str:
@@ -73,51 +112,126 @@ def _filled_name(text: str) -> str:
     folded = raw.casefold()
     if any(mark in folded for mark in _HINT_MARKERS):
         return ""
-    if _fold(raw).strip(" .:•") in {"имя", "фамилия", "продолжить"}:
+    key = _fold(raw).strip(" .:•*")
+    if key in {"имя", "фамилия", "продолжить"} or key in _NOT_A_NAME:
         return ""
     letters = re.sub(r"[^A-Za-zА-Яа-яЁё]", "", raw)
-    if len(letters) < 2:
+    if len(letters) < 3:
         return ""
     return raw
 
 
-def _exact_label(hits: list[OcrHit], word: str) -> OcrHit | None:
+def _name_already_there(seen: str, expected: str) -> bool:
+    """Поле уже с нужным именем. Чужой OCR-мусор — не повод пропускать ввод."""
+    a = _letters_only(seen)
+    b = _letters_only(expected)
+    if len(a) < 3 or len(b) < 2:
+        return False
+    if a == b or a.startswith(b) or b.startswith(a):
+        return True
+    if len(a) >= 4 and b[:4] in a:
+        return True
+    return len(set(a) & set(b)) >= min(4, len(b))
+
+
+def _alif_keep_name_fields(
+    seen_first: str,
+    seen_last: str,
+    first: str,
+    last: str,
+) -> tuple[bool, bool]:
+    """Не переписывать, если оба слова уже на экране — порядок Имя/Фамилия любой."""
+    blob = f"{seen_first} {seen_last}"
+    if _name_already_there(blob, first) and _name_already_there(blob, last):
+        return True, True
+    keep_first = _name_already_there(seen_first, first) or _name_already_there(
+        seen_first, last
+    )
+    keep_last = _name_already_there(seen_last, last) or _name_already_there(
+        seen_last, first
+    )
+    return keep_first, keep_last
+
+
+def _name_label(hits: list[OcrHit], word: str) -> OcrHit | None:
+    """«Имя» / «Фамилия»: целиком или «Имя JOHN» в одном боксе."""
     needle = _fold(word)
-    found = [
-        hit
-        for hit in hits
-        if _fold(hit.text).strip(" .:•") == needle
-    ]
-    if not found:
+    exact: list[OcrHit] = []
+    merged: list[OcrHit] = []
+    for hit in hits:
+        folded = _fold(hit.text).strip(" .:•*")
+        if folded == needle:
+            exact.append(hit)
+        elif folded.startswith(needle) and _rest_after_label(hit.text, word):
+            merged.append(hit)
+    pool = exact or merged
+    if not pool:
         return None
-    return min(found, key=lambda hit: hit.y)
+    return min(pool, key=lambda hit: hit.y)
 
 
-def _value_between(hits: list[OcrHit], y0: float, y1: float) -> str:
+def _rest_after_label(text: str, word: str) -> str:
+    parts = (text or "").split(None, 1)
+    if not parts:
+        return ""
+    if _fold(parts[0]).strip(" .:•*") != _fold(word):
+        return ""
+    if len(parts) < 2:
+        return ""
+    return _filled_name(parts[1])
+
+
+def _field_until(label: OcrHit, next_label: OcrHit | None) -> float:
+    span = max(float(label.height or 16), 16.0) * 5
+    if next_label is not None and next_label.y > label.y:
+        return min(next_label.y, label.y + span + 24)
+    return label.y + span
+
+
+def _value_near_label(
+    hits: list[OcrHit],
+    label: OcrHit,
+    y_end: float,
+    word: str,
+) -> str:
+    """Значение справа в той же строке или сразу под подписью."""
+    own = _rest_after_label(label.text, word)
+    if own:
+        return own
+    line = max(float(label.height or 16), 16.0)
     parts: list[str] = []
     for hit in sorted(hits, key=lambda item: (item.y, item.x)):
-        if hit.y <= y0 + 6 or hit.y >= y1 - 4:
+        if hit is label:
             continue
-        token = _filled_name(hit.text)
-        if token:
+        token = _filled_name(hit.text) or _rest_after_label(hit.text, word)
+        if not token:
+            continue
+        same_row = (
+            abs(hit.y - label.y) <= line * 0.8
+            and hit.x >= label.x + max(float(label.width or 0), 40)
+        )
+        below = label.y + 6 < hit.y < y_end - 4
+        if same_row or below:
             parts.append(token)
     return " ".join(parts)
 
 
 def existing_recipient_names(hits: list[OcrHit]) -> tuple[str, str]:
-    """Что уже стоит под «Имя» и «Фамилия». Пустая строка — поле пустое."""
-    first_label = _exact_label(hits, "имя")
-    last_label = _exact_label(hits, "фамилия")
-    if first_label is None or last_label is None:
-        return "", ""
-    if last_label.y <= first_label.y:
-        return "", ""
-    cont = _exact_label(hits, "продолжить")
-    last_end = cont.y if cont is not None and cont.y > last_label.y else last_label.y + 140
-    return (
-        _value_between(hits, first_label.y, last_label.y),
-        _value_between(hits, last_label.y, last_end),
-    )
+    """Что уже стоит в «Имя» и «Фамилия». Пустая строка — поле пустое."""
+    first_label = _name_label(hits, "имя")
+    last_label = _name_label(hits, "фамилия")
+    cont = _name_label(hits, "продолжить")
+    first = ""
+    last = ""
+    if first_label is not None:
+        first = _value_near_label(
+            hits, first_label, _field_until(first_label, last_label), "имя"
+        )
+    if last_label is not None:
+        last = _value_near_label(
+            hits, last_label, _field_until(last_label, cont), "фамилия"
+        )
+    return first, last
 
 
 def split_alif_name(raw: str) -> tuple[str, str]:
@@ -356,11 +470,11 @@ def find_visa_pay_account(hits: list[OcrHit]) -> OcrHit | None:
 
 
 def _find_amount_label(hits: list[OcrHit]) -> OcrHit | None:
-    for hit in hits:
-        hay = hit.text.strip().lower()
-        if hay == "сумма":
-            return hit
-    for hit in hits:
+    """Поле «Сумма» сверху, не строка «Сумма 0 с.» в блоке курса."""
+    exact = [hit for hit in hits if hit.text.strip().lower() == "сумма"]
+    if exact:
+        return min(exact, key=lambda hit: hit.y)
+    for hit in sorted(hits, key=lambda item: item.y):
         hay = hit.text.lower()
         if "сумма" not in hay:
             continue
@@ -520,57 +634,145 @@ def _payment_left_the_form(hits: list[OcrHit]) -> bool:
     return "отправлен" in blob or "исполнен" in blob or "главную" in blob
 
 
-def _finish_after_pay(
+def alif_should_tap_pay(*, dry_stop: bool | None = None) -> bool:
+    """True — после OCR сразу «Оплатить». Модалка UI выкл."""
+    _ = dry_stop
+    return True
+
+
+def format_alif_pay_prompt(
+    data: TransferFormData,
+    *,
+    order_id: str = "",
+    fiat_amt: float = 0.0,
+    fiat_cur: str = "",
+    usdt: float = 0.0,
+) -> str:
+    """Текст модалки сверки: кому, карта, I give, Alif USD."""
+    last4 = data.account[-4:] if len(data.account) >= 4 else "????"
+    usd = float(data.amount_usd or 0)
+    tjs = float(data.amount_tjs or 0)
+    vvod = alif_amount_text(data)
+    unit = "USD" if alif_types_usd() else "TJS"
+    fiat_code = (fiat_cur or data.fiat_currency or "").strip().upper()
+    lines = [
+        "Alif сверка:",
+        f"Кому: {data.holder_name}",
+        f"Карта: *{last4}",
+        f"Ввод: {vvod} {unit}",
+        f"I give: {usd:.2f} USD",
+        f"Alif USD: {tjs:.2f} TJS",
+    ]
+    if fiat_amt > 0 and fiat_code:
+        lines.append(f"Список: {fiat_amt:g} {fiat_code}")
+    if usdt > 0:
+        lines.append(f"USDT: {usdt:g}")
+    if order_id:
+        lines.append(f"Сделка: {order_id}")
+    return "\n".join(lines)
+
+
+def finish_alif_pay(*, verbose: bool = True) -> None:
+    """После «Дальше» в UI: жмём «Оплатить» и идём к чекам."""
+    from core.config import capture_region_or_raise
+
+    region = capture_region_or_raise()
+    _tap_pay(region, verbose=verbose)
+    _wait_home_after_pay(region, verbose=verbose)
+
+
+def _tap_pay(
     region: tuple[int, int, int, int],
     *,
     verbose: bool,
 ) -> None:
-    """Дождаться «На главную», снять скрин успеха, нажать и выйти на главную."""
-    if ALIF_TAP_PAY:
-        info("Alif: жду «Оплатить»")
-        _tap(["Оплатить"], region, verbose=verbose)
-    else:
-        info(
-            "Alif: жми «Оплатить» сам. "
-            "Дальше жду «На главную» — скрин, домой, закрытие сделки"
-        )
+    info("Alif: жду «Оплатить»")
+    _tap(["Оплатить"], region, verbose=verbose)
 
-    wait_sec = max(180.0, float(bank_settings().get("success_timeout_sec", 60)))
-    deadline = time.monotonic() + wait_sec
-    sent = False
-    btn: OcrHit | None = None
-    while time.monotonic() < deadline:
-        hits = scan_screen(region)
-        if _payment_left_the_form(hits):
-            sent = True
-        btn = _find_alif_home(hits, region)
-        if btn is not None:
-            break
-        time.sleep(0.5)
-    else:
-        if sent:
-            raise BankPostPaymentError(
-                "Alif: платёж уже ушёл, кнопку домой не нашёл. "
-                "Повтор перевода не делай"
-            )
-        raise BankFormError(
-            "Alif: не дождался экрана после оплаты. "
-            "Если «Оплатить» не нажата — можно повтор"
-        )
 
-    assert btn is not None
+def _save_alif_success_shot() -> None:
     try:
         from completion.proof import save_success_proof_before_home
 
         save_success_proof_before_home()
-        refreshed = _find_alif_home(scan_screen(region), region)
-        if refreshed is not None:
-            btn = refreshed
     except Exception as exc:
         info(f"Alif: скрин успеха не сохранился: {exc}")
 
+
+def _wait_home_after_pay(
+    region: tuple[int, int, int, int],
+    *,
+    verbose: bool,
+) -> None:
+    """Жмём «На главную», если видна. Иначе не блокируем чеки и не отменяем."""
+    wait_sec = max(20.0, float(bank_settings().get("success_timeout_sec", 60)))
+    deadline = time.monotonic() + wait_sec
+    sent_at: float | None = None
+    btn: OcrHit | None = None
+    while time.monotonic() < deadline:
+        hits = scan_screen(region)
+        if _payment_left_the_form(hits) and sent_at is None:
+            sent_at = time.monotonic()
+        btn = _find_alif_home(hits, region)
+        if btn is not None:
+            break
+        if sent_at is not None and time.monotonic() - sent_at >= 8.0:
+            info("Alif: платёж ушёл, «На главную» нет — идём ждать чек")
+            _save_alif_success_shot()
+            return
+        time.sleep(0.5)
+    else:
+        if sent_at is not None:
+            info("Alif: платёж ушёл, «На главную» нет — идём ждать чек")
+            _save_alif_success_shot()
+        else:
+            info(
+                "Alif: экран после «Оплатить» не распознан — "
+                "всё равно ждём чек, не отменяем"
+            )
+        return
+
+    _save_alif_success_shot()
+    refreshed = _find_alif_home(scan_screen(region), region)
+    if refreshed is not None:
+        btn = refreshed
     tap_after_ocr(btn.x, btn.y, verbose=verbose, label="На главную")
-    info("Alif: на главной. Дальше чек, генерация и закрытие")
+    info("Alif: на главной. Дальше ждём чек")
+
+
+def _finish_after_pay(
+    region: tuple[int, int, int, int],
+    *,
+    data: TransferFormData,
+    verbose: bool,
+) -> None:
+    """OCR сверка ок → «Оплатить» → чеки. Модалка UI не показываем."""
+    _ = data
+    _tap_pay(region, verbose=verbose)
+    _wait_home_after_pay(region, verbose=verbose)
+
+
+def alif_types_usd(pay_currency: str | None = None) -> bool:
+    """True: в поле суммы I give USD, не сомони."""
+    if pay_currency is None:
+        from core.deals_ui_local import alif_pay_currency
+
+        pay_currency = alif_pay_currency()
+    return str(pay_currency or "").strip().lower() == "usd"
+
+
+def alif_amount_text(
+    data: TransferFormData,
+    *,
+    pay_currency: str | None = None,
+) -> str:
+    """Число для поля «Сумма». Доллары: 114,02. Сомони: 1053,55."""
+    if alif_types_usd(pay_currency):
+        usd = float(data.amount_usd or 0)
+        if usd <= 0:
+            raise BankFormError("Alif USD: нет I give USD для ввода")
+        return format_tjs_input(usd, decimal=",")
+    return format_tjs_input(data.amount_tjs, decimal=",")
 
 
 def run_alif_transfer(
@@ -587,9 +789,11 @@ def run_alif_transfer(
     if not first or not last:
         raise BankFormError("Alif: пустое имя получателя")
 
-    amount_text = format_tjs_input(data.amount_tjs, decimal=",")
+    amount_text = alif_amount_text(data)
+    pay_usd = alif_types_usd()
+    unit = "USD" if pay_usd else "с."
     info(
-        f"Alif: *{data.account[-4:]} | {amount_text} с. | {first} / {last}"
+        f"Alif: *{data.account[-4:]} | {amount_text} {unit} | {first} / {last}"
     )
 
     _open_card_transfer(region, verbose=verbose)
@@ -615,12 +819,7 @@ def run_alif_transfer(
             f"На экране: {_ocr_preview(account_hits)}"
         )
     tap_after_ocr(visa.x, visa.y, verbose=verbose, label=visa.text)
-    time.sleep(0.15)
-
-    if (data.fiat_currency or "").strip().upper() == "KZT":
-        info("Alif: сделка KZT, жму USD")
-        _tap(["USD"], region, verbose=verbose)
-        time.sleep(0.12)
+    time.sleep(0.2)
 
     hits = scan_screen(region)
     amount_hit = _find_amount_label(hits)
@@ -633,24 +832,36 @@ def run_alif_transfer(
         label="Сумма",
     )
     time.sleep(0.2)
+    info(f"Alif: ввожу сумму {amount_text} {unit}")
     _type(amount_text, method="digits", label="сумма", verbose=verbose)
     ime_done(settle_sec=0.25, verbose=verbose)
 
     _tap(["Продолжить"], region, verbose=verbose)
     _wait_screen(["Данные получателя", "Имя"], region, verbose=verbose)
     seen_first, seen_last = existing_recipient_names(scan_screen(region))
-    if seen_first and seen_last:
+    keep_first, keep_last = _alif_keep_name_fields(
+        seen_first, seen_last, first, last
+    )
+    info(
+        "Alif: ФИО на экране: "
+        f"{seen_first or 'пусто'} / {seen_last or 'пусто'}"
+    )
+    if keep_first and keep_last:
         info("Alif: имя и фамилия уже стоят, не переписываю")
     else:
-        if seen_first:
-            info("Alif: имя уже стоит, не трогаю")
+        if keep_first:
+            info(f"Alif: имя уже стоит ({seen_first}), не трогаю")
         else:
+            if seen_first:
+                info(f"Alif: в имени «{seen_first}» — не то, пишу {first}")
             _tap(["Имя"], region, dy=_FIELD_DY, verbose=verbose)
             _type(first, method="hardware", label="имя", verbose=verbose)
             ime_done(settle_sec=0.25, verbose=verbose)
-        if seen_last:
-            info("Alif: фамилия уже стоит, не трогаю")
+        if keep_last:
+            info(f"Alif: фамилия уже стоит ({seen_last}), не трогаю")
         else:
+            if seen_last:
+                info(f"Alif: в фамилии «{seen_last}» — не то, пишу {last}")
             _tap(["Фамилия"], region, dy=_FIELD_DY, verbose=verbose)
             _type(last, method="hardware", label="фамилия", verbose=verbose)
             ime_done(settle_sec=0.35, verbose=verbose)
@@ -673,4 +884,4 @@ def run_alif_transfer(
         assert last_error is not None
         raise last_error
     info("Alif: подтверждение сошлось")
-    _finish_after_pay(region, verbose=verbose)
+    _finish_after_pay(region, data=data, verbose=verbose)

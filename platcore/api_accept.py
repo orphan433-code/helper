@@ -13,11 +13,12 @@ from typing import Any
 from playwright.async_api import Page
 
 from core.deal_bridge import save_pending_deal
+from core.host_session import read_cached_token
 from core.logkit import info, ok, section, warn
 from core.models import RowPreview, TzkDeal
 from core.deals_ui_local import (
+    dry_stop_limits_to_one_deal,
     pipeline_ui_bin_prefixes,
-    pipeline_ui_dry_stop,
     pipeline_ui_skip_bog,
     pipeline_ui_skip_tbc,
     pipeline_ui_skip_tjk,
@@ -143,6 +144,16 @@ def _row_fiat_code(row: dict[str, Any]) -> str:
 def _row_fiat_client(row: dict[str, Any]) -> float:
     out = row.get("out") or {}
     return _num(out.get("client"))
+
+
+def _row_skip_label(row: dict[str, Any]) -> str:
+    """Чтобы в логе пропуска было видно кого режет, не только _id."""
+    card = _row_card(row)
+    digits = "".join(ch for ch in card if ch.isdigit())
+    last4 = digits[-4:] if len(digits) >= 4 else "????"
+    holder = _row_holder(row) or "—"
+    code = _row_fiat_code(row) or "—"
+    return f"{holder} *{last4} {code} {_row_usdt(row):g} USDT"
 
 
 def _skip_row(
@@ -386,8 +397,16 @@ def print_bank_preview(
         info(f"  список    : {fiat_raw or '—'}  /  {usdt_raw or '—'} USDT")
     info(f"  карта     : *{last4}  {deal.account_digits}")
     info(f"  имя       : {deal.holder_name}")
-    info(f"  ВВОД      : {tjs_raw} TJS")
-    info(f"  СВЕРКА    : {give_raw} {give_cur}")
+    from core.payout_bank import is_alif
+    from core.deals_ui_local import alif_pay_currency
+
+    if is_alif() and alif_pay_currency() == "usd":
+        info(f"  ВВОД      : {give_raw} USD")
+        info(f"  Alif USD  : {tjs_raw} TJS")
+        info(f"  СВЕРКА    : {give_raw} USD")
+    else:
+        info(f"  ВВОД      : {tjs_raw} TJS")
+        info(f"  СВЕРКА    : {give_raw} {give_cur}")
     info("  источник  : GET /_hz/ledger (без токена)")
     info("")
 
@@ -550,7 +569,7 @@ async def accept_deals_loop_api(
     if eze:
         currencies = list(EZE_ACCEPT_CURRENCIES)
         base_url = DECLINE_SERVICE_URLS[DECLINE_SERVICE_EZE]
-        if pipeline_ui_dry_stop():
+        if dry_stop_limits_to_one_deal():
             max_deals = 1
             info("Тест: одна сделка, стоп до SMS / оплаты")
     else:
@@ -605,8 +624,22 @@ async def accept_deals_loop_api(
         except Exception as exc:
             find_fails += 1
             warn(f"findNew упал ({find_fails}/{_FIND_NEW_MAX_FAILS}): {exc}")
+            text = str(exc)
+            if "401" in text or "403" in text:
+                warn(
+                    "findNew 401 — токен из кэша протух, "
+                    "беру сессию из профиля Easy, Accept не бросаю"
+                )
+                try:
+                    token = await resolve_token(cfg, base_url)
+                    find_fails = 0
+                except Exception as token_exc:
+                    warn(f"Токен не обновился: {token_exc}")
             if find_fails >= _FIND_NEW_MAX_FAILS:
-                warn("findNew не отвечает — заканчиваю Accept, иду к чекам")
+                warn(
+                    f"findNew не отвечает — Accept {spawned}/{max_deals}, "
+                    "иду к чекам по уже оплаченным"
+                )
                 break
             await asyncio.sleep(poll_sec)
             continue
@@ -630,10 +663,7 @@ async def accept_deals_loop_api(
                 skip_tjk=skip_tjk,
             )
             if skip:
-                info(
-                    f"Пропуск: {deal_id[:8]}… "
-                    f"{_row_fiat_code(row)} {_row_usdt(row):g} USDT — {skip}"
-                )
+                info(f"Пропуск: {_row_skip_label(row)} — {skip}")
                 seen.add(deal_id)
                 continue
 
@@ -680,6 +710,9 @@ async def accept_deals_loop_api(
             spawned += 1
             if not bank_ok:
                 break
+            fresh = read_cached_token(host_service)
+            if fresh:
+                token = fresh
             if spawned < max_deals and spawn_delay > 0:
                 await asyncio.sleep(spawn_delay)
             break

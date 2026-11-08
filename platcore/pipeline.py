@@ -337,6 +337,7 @@ async def pay_accepted_deal(
     progress: PipelineProgressTracker | None = None,
 ) -> bool:
     """PIN / форма / перевод. True если оплата ушла."""
+    from bank.alif_flow import AlifPayConfirm
     from bank.form import BankDryStop
 
     while True:
@@ -354,6 +355,43 @@ async def pay_accepted_deal(
             return True
         except JobStopped:
             raise
+        except AlifPayConfirm:
+            from bank.alif_flow import finish_alif_pay, format_alif_pay_prompt
+            from core.deal_bridge import deal_to_transfer_form
+            from ui.prompts import wait_user_confirm
+
+            transfer = deal_to_transfer_form(accepted.deal)
+            prompt = format_alif_pay_prompt(
+                transfer,
+                order_id=accepted.order_id,
+                fiat_amt=float(accepted.deal.amount_check or 0),
+                fiat_cur=str(accepted.deal.amount_check_currency or ""),
+                usdt=float(accepted.amount_usdt or 0),
+            )
+            warn(
+                f"Сделка #{accepted.index}: Alif сверка — "
+                "жду Дальше/Отменить в UI"
+            )
+            kind = await wait_user_confirm(prompt)
+            if str(kind or "").startswith("cancel") or kind in ("stop", "exit"):
+                warn(f"Сделка #{accepted.index}: Alif — отмена до «Оплатить»")
+                accepted.bank_skipped = True
+                accepted.dry_stop = True
+                if progress is not None:
+                    progress.mark_skipped(accepted.index, "отмена до оплаты")
+                return False
+            info(f"Сделка #{accepted.index}: Alif Дальше — жму «Оплатить»")
+            try:
+                await asyncio.to_thread(finish_alif_pay)
+            except Exception as exc:
+                warn(
+                    f"Сделка #{accepted.index}: Alif после «Оплатить»: {exc}. "
+                    "Считаем оплаченной, ждём чек — отмену не шлём"
+                )
+            if progress is not None:
+                progress.mark_paid(accepted.index)
+            _register_paid_from_accepted(accepted)
+            return True
         except BankDryStop:
             from core.payout_bank import is_alif
 

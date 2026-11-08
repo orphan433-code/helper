@@ -39,6 +39,8 @@ def _normalize_confirm_kind(raw: str) -> str:
         return "retry:rescan:" + kind.split(":", 2)[2].strip()
     if low.startswith("cancel:"):
         return "cancel:" + kind.split(":", 1)[1].strip()
+    if low.startswith("park:"):
+        return "park:" + kind.split(":", 1)[1].strip()
     if low.startswith("retry:"):
         return "retry:" + kind.split(":", 1)[1].strip()
     return low

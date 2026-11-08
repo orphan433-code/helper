@@ -35,6 +35,8 @@ def test_find_session_deal_case_insensitive():
 def test_normalize_confirm_kind_preserves_order_id_case():
     assert _normalize_confirm_kind("cancel:A64382617800") == "cancel:A64382617800"
     assert _normalize_confirm_kind("RECEIPTS") == "receipts"
+    assert _normalize_confirm_kind("park:A64382617800") == "park:A64382617800"
+    assert _normalize_confirm_kind("alif_pay") == "alif_pay"
     assert (
         _normalize_confirm_kind("retry:rescan:A64382617800")
         == "retry:rescan:A64382617800"

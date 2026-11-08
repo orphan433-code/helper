@@ -7,8 +7,11 @@ import unittest
 from bank.alif_flow import (
     _confirm_has_somoni,
     _find_alif_home,
+    _find_amount_label,
     _find_card_tile,
     _find_phrase,
+    _alif_keep_name_fields,
+    _name_already_there,
     _verify_confirm,
     existing_recipient_names,
     find_visa_pay_account,
@@ -233,6 +236,52 @@ class AlifReceiptTests(unittest.TestCase):
             _hit("Продолжить", 200, 700),
         ]
         self.assertEqual(existing_recipient_names(only_last), ("", "LEE"))
+        same_row = [
+            _hit("Имя", 40, 180),
+            _hit("JOHN", 220, 178),
+            _hit("Фамилия", 40, 260),
+            _hit("SMITH", 240, 258),
+            _hit("Продолжить", 200, 700),
+        ]
+        self.assertEqual(existing_recipient_names(same_row), ("JOHN", "SMITH"))
+        merged = [
+            _hit("Имя JOHN", 40, 180),
+            _hit("Фамилия SMITH", 40, 260),
+            _hit("Продолжить", 200, 700),
+        ]
+        self.assertEqual(existing_recipient_names(merged), ("JOHN", "SMITH"))
+        noise = [
+            _hit("Укажите Ф. И. О. получателя на латинице", 40, 90),
+            _hit("Имя", 40, 180),
+            _hit("как", 40, 220),
+            _hit("Фамилия", 40, 300),
+            _hit("Продолжить", 200, 700),
+        ]
+        self.assertEqual(existing_recipient_names(noise), ("", ""))
+
+    def test_skip_name_only_if_it_matches(self) -> None:
+        self.assertTrue(_name_already_there("JOHN", "JOHN"))
+        self.assertTrue(_name_already_there("ArINTHIPEEKaya", "ARINTHIPEEKAYA"))
+        self.assertFalse(_name_already_there("как", "JOHN"))
+        self.assertFalse(_name_already_there("SMITH", "JOHN"))
+        self.assertFalse(_name_already_there("", "JOHN"))
+
+    def test_keep_names_if_alif_swapped_fields(self) -> None:
+        keep_first, keep_last = _alif_keep_name_fields(
+            "DUSAN", "JAKOVLJEVIC", "JAKOVLJEVIC", "DUSAN"
+        )
+        self.assertTrue(keep_first)
+        self.assertTrue(keep_last)
+        keep_first, keep_last = _alif_keep_name_fields(
+            "JAKOVLJEVIC DUSAN", "", "JAKOVLJEVIC", "DUSAN"
+        )
+        self.assertTrue(keep_first)
+        self.assertTrue(keep_last)
+        keep_first, keep_last = _alif_keep_name_fields(
+            "", "LEE", "JOHN", "LEE"
+        )
+        self.assertFalse(keep_first)
+        self.assertTrue(keep_last)
 
     def test_name_split_and_no_trim(self) -> None:
         self.assertEqual(
@@ -432,3 +481,107 @@ class AlifConfirmChecksTests(unittest.TestCase):
             amount_usd=1062.05,
         )
         _verify_confirm(screen, data)
+
+
+class AlifUsdInputTests(unittest.TestCase):
+    def test_amount_field_is_top_summa_not_fx_row(self) -> None:
+        screen = [
+            _hit("Сумма", 40, 280),
+            _hit("Visa Gold", 260, 390),
+            _hit("Комиссия", 40, 660),
+            _hit("Сумма", 40, 700),
+            _hit("Итого", 40, 740),
+            _hit("Продолжить", 200, 860),
+        ]
+        amount = _find_amount_label(screen)
+        self.assertIsNotNone(amount)
+        self.assertEqual(amount.y, 280)
+
+    def test_amount_text_uses_i_give_usd(self) -> None:
+        from bank.alif_flow import alif_amount_text, alif_types_usd
+        from bank.form import TransferFormData
+
+        data = TransferFormData(
+            account="4111111111111111",
+            holder_name="TEST USER",
+            amount_tjs=1053.55,
+            amount_usd=114.02,
+        )
+        self.assertTrue(alif_types_usd("usd"))
+        self.assertFalse(alif_types_usd("tjs"))
+        self.assertEqual(alif_amount_text(data, pay_currency="usd"), "114,02")
+        self.assertEqual(alif_amount_text(data, pay_currency="tjs"), "1053,55")
+
+    def test_usd_mode_requires_i_give(self) -> None:
+        from bank.alif_flow import alif_amount_text
+        from bank.form import BankFormError, TransferFormData
+
+        data = TransferFormData(
+            account="4111111111111111",
+            holder_name="TEST USER",
+            amount_tjs=1053.55,
+            amount_usd=None,
+        )
+        with self.assertRaises(BankFormError):
+            alif_amount_text(data, pay_currency="usd")
+
+    def test_alif_usd_label_not_plain_alif(self) -> None:
+        from platcore.card import _HZ_LABEL_ALIF_USD
+
+        self.assertTrue(_HZ_LABEL_ALIF_USD.search("Alif USD"))
+        self.assertIsNone(_HZ_LABEL_ALIF_USD.search("Alif"))
+        self.assertIsNone(_HZ_LABEL_ALIF_USD.search("Alif TJS"))
+
+    def test_pay_currency_normalize(self) -> None:
+        from core.deals_ui_local import normalize_alif_pay_currency
+
+        self.assertEqual(normalize_alif_pay_currency("tjs"), "tjs")
+        self.assertEqual(normalize_alif_pay_currency("USD"), "usd")
+        self.assertEqual(normalize_alif_pay_currency(""), "usd")
+
+    def test_usd_taps_pay_without_ui_confirm(self) -> None:
+        from bank.alif_flow import alif_should_tap_pay
+
+        self.assertTrue(alif_should_tap_pay())
+        self.assertTrue(alif_should_tap_pay(dry_stop=True))
+
+    def test_pay_confirm_prompt_has_holder_and_amounts(self) -> None:
+        from bank.alif_flow import format_alif_pay_prompt
+        from bank.form import TransferFormData
+
+        data = TransferFormData(
+            account="5333172196989093",
+            holder_name="ALEXANDER SOKOLOV",
+            amount_tjs=1053.55,
+            amount_usd=114.02,
+            fiat_currency="EUR",
+        )
+        text = format_alif_pay_prompt(
+            data,
+            order_id="A1",
+            fiat_amt=80,
+            fiat_cur="EUR",
+            usdt=89.5,
+        )
+        self.assertIn("Alif сверка:", text)
+        self.assertIn("Кому: ALEXANDER SOKOLOV", text)
+        self.assertIn("Карта: *9093", text)
+        self.assertIn("I give: 114.02 USD", text)
+        self.assertIn("Alif USD: 1053.55 TJS", text)
+        self.assertIn("Список: 80 EUR", text)
+        self.assertIn("USDT: 89.5", text)
+        self.assertIn("Сделка: A1", text)
+
+    def test_wait_home_without_button_goes_to_receipts(self) -> None:
+        from unittest.mock import patch
+
+        from bank.alif_flow import _wait_home_after_pay
+
+        with (
+            patch("bank.alif_flow.scan_screen", return_value=[]),
+            patch("bank.alif_flow.bank_settings", return_value={"success_timeout_sec": 20}),
+            patch("bank.alif_flow.time.monotonic", side_effect=[0.0, 100.0]),
+            patch("bank.alif_flow._save_alif_success_shot") as save_shot,
+        ):
+            _wait_home_after_pay((0, 0, 100, 200), verbose=False)
+        save_shot.assert_not_called()

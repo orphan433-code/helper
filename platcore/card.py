@@ -269,7 +269,7 @@ async def _read_hz_calc_raw_in_hz_calc(
 _HZ_LABEL_I_GIVE_EXACT = re.compile(r"^I give$", re.I)
 _HZ_LABEL_XE_AMOUNT = re.compile(r"I give \(XE amount\)", re.I)
 _HZ_LABEL_ACTIV_TO = re.compile(r"Activ\s+to", re.I)
-_HZ_LABEL_ALIF_TJS = re.compile(r"^Alif\b", re.I)
+_HZ_LABEL_ALIF_USD = re.compile(r"^Alif\s+USD\b", re.I)
 _HZ_ROW_AMOUNT_RE = re.compile(
     r"([\d][\d\s.,]*)\s*(TJS|EUR|USD)\b",
     re.I,
@@ -384,8 +384,18 @@ async def _read_eur_xe_from_inner_text(container: Locator | Page) -> str | None:
     return f"{match.group(1).strip()} EUR"
 
 
+async def _click_hz_chip(root: Locator, name: str) -> bool:
+    chip = root.get_by_role("button", name=re.compile(rf"^{re.escape(name)}$"))
+    if await chip.count() == 0:
+        chip = root.get_by_text(re.compile(rf"^{re.escape(name)}$"))
+    if await chip.count() == 0:
+        return False
+    await chip.first.click(timeout=5_000)
+    return True
+
+
 async def select_alif_hz_calc(page: Page) -> None:
-    """Вкладка Alif в виджете. Activ эту кнопку не трогает."""
+    """Вкладка Alif + чип USD: I give USD / Alif USD TJS. Activ не трогает."""
     from core.payout_bank import is_alif
 
     if not is_alif():
@@ -395,20 +405,24 @@ async def select_alif_hz_calc(page: Page) -> None:
         await root.wait_for(state="visible", timeout=15_000)
     except Exception as exc:
         raise PanicError("hz-calc: виджет не появился, Alif не выбрать") from exc
-    chip = root.get_by_role("button", name=re.compile(r"^Alif$"))
-    if await chip.count() == 0:
-        chip = root.get_by_text(re.compile(r"^Alif$"))
-    if await chip.count() == 0:
+    if not await _click_hz_chip(root, "Alif"):
         raise PanicError("hz-calc: нет кнопки Alif")
-    await chip.first.click(timeout=5_000)
+    await _click_hz_chip(root, "USD")
     deadline = time.monotonic() + 8
     while time.monotonic() < deadline:
-        raw = await _read_labeled_in_hz_calc(root, _HZ_LABEL_ALIF_TJS, page=page)
-        if raw:
-            print(f"[PlatCore] hz-calc Alif: {raw}")
-            return
+        tjs = await _read_labeled_in_hz_calc(root, _HZ_LABEL_ALIF_USD, page=page)
+        igive = await _read_hz_calc_raw_in_hz_calc(
+            root, _HZ_LABEL_I_GIVE_EXACT, page=page
+        )
+        if tjs and igive and is_parseable_amount(igive):
+            _amt, cur = parse_amount(igive)
+            if cur == "USD":
+                print(f"[PlatCore] hz-calc Alif: I give {igive} / Alif USD {tjs}")
+                return
         await page.wait_for_timeout(200)
-    raise PanicError("hz-calc: после кнопки Alif нет строки «Alif USD»")
+    raise PanicError(
+        "hz-calc: после Alif + USD нет «I give … USD» и «Alif USD … TJS»"
+    )
 
 
 async def select_activ_hz_calc(page: Page) -> None:
@@ -451,7 +465,7 @@ async def try_read_tjs_field(
 
     if is_alif():
         return await _read_labeled_in_hz_calc(
-            container, _HZ_LABEL_ALIF_TJS, page=page
+            container, _HZ_LABEL_ALIF_USD, page=page
         )
     raw = await _read_labeled_in_hz_calc(container, re.compile(r"Activ\s+to", re.I), page=page)
     if raw:

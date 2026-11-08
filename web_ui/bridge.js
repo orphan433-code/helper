@@ -95,7 +95,9 @@
         payout_bank,
         skip_tbc,
         skip_bog,
-        skip_tjk
+        skip_tjk,
+        pay_currency,
+        dry_stop_before_pay
       ) =>
         apiPost("/api/start_pipeline", {
           max_deals,
@@ -114,6 +116,11 @@
           skip_tbc,
           skip_bog,
           skip_tjk,
+          pay_currency: pay_currency || undefined,
+          dry_stop_before_pay:
+            typeof dry_stop_before_pay === "boolean"
+              ? dry_stop_before_pay
+              : undefined,
         }),
       save_alif_settings: (
         max_deals,
@@ -128,7 +135,9 @@
         service,
         skip_tbc,
         skip_bog,
-        skip_tjk
+        skip_tjk,
+        pay_currency,
+        dry_stop_before_pay
       ) =>
         apiPost("/api/save_alif_settings", {
           max_deals,
@@ -146,6 +155,11 @@
           skip_tbc,
           skip_bog,
           skip_tjk,
+          pay_currency: pay_currency || undefined,
+          dry_stop_before_pay:
+            typeof dry_stop_before_pay === "boolean"
+              ? dry_stop_before_pay
+              : undefined,
         }),
       alif_waiting_list: () => apiGet("/api/alif_waiting"),
       alif_waiting_cancel: (order_id) =>

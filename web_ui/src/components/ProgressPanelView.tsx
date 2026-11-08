@@ -101,7 +101,7 @@ export function ProgressPanelView({
                 void (async () => {
                   const ok = await useConsole.getState().openDialog({
                     title: "В ожидание",
-                    body: "Все сделки без чека уйдут из цикла. С чеком останутся.",
+                    body: "Все без чека уйдут в ожидание. Если платёж потом уйдёт — чек крепишь там. Если нет — отмена из ожидания.",
                     confirmLabel: "В ожидание",
                   });
                   if (!ok) return;
@@ -328,7 +328,7 @@ function DealItem({
     if (!d.order_id) return;
     const ok = await openDialog({
       title: "В ожидание",
-      body: `№${d.index} · ${d.card || "карта?"} уйдёт из цикла. Чек не крепим.`,
+      body: `№${d.index} · ${d.card || "карта?"} уйдёт в ожидание. Чек потом крепишь там, отмена — только если не ушло.`,
       confirmLabel: "В ожидание",
     });
     if (!ok) return;

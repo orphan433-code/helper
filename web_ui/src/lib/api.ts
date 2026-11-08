@@ -42,6 +42,8 @@ type Api = {
     skip_tbc?: boolean,
     skip_bog?: boolean,
     skip_tjk?: boolean,
+    pay_currency?: string,
+    dry_stop_before_pay?: boolean,
   ) => Promise<Record<string, unknown>>;
   save_alif_settings: (
     max_deals: number,
@@ -57,6 +59,8 @@ type Api = {
     skip_tbc?: boolean,
     skip_bog?: boolean,
     skip_tjk?: boolean,
+    pay_currency?: string,
+    dry_stop_before_pay?: boolean,
   ) => Promise<Record<string, unknown>>;
   alif_waiting_list: () => Promise<Record<string, unknown>>;
   alif_waiting_cancel: (order_id: string) => Promise<Record<string, unknown>>;

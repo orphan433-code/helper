@@ -26,6 +26,28 @@ from ui.prompts import wait_user_confirm
 from core.validators import PanicError
 
 
+def want_receipts_after_bank(
+    *,
+    enabled: bool,
+    eze: bool,
+    dry_stop: bool,
+    api_skip: bool,
+    paid: bool,
+) -> tuple[bool, str]:
+    """Чеки после банка. Сверка перед «Оплатить» не режет фазу, если уже оплатили."""
+    if eze:
+        if dry_stop and not paid:
+            return False, "EZE: тест до SMS — чеки не грузим"
+        if enabled:
+            return True, "e.hz: чеки как HZ — overlay + банк"
+        return False, "EZE: фаза чеков выключена"
+    if api_skip:
+        return False, "API-флоу: закрытие не трогаем — сверка руками"
+    if dry_stop and not paid:
+        return False, "Тест: стоп до оплаты — чеки не грузим"
+    return enabled, ""
+
+
 async def run_login(service: str | None = None) -> None:
     begin_job()
     await close_before_new_run()
@@ -119,8 +141,11 @@ async def run_pipeline(
 
     section("Цикл tzk" + (" · Alif" if is_alif() else ""))
     if is_alif():
-        info("Alif: «Оплатить» жмёшь сам. Скрипт ждёт «На главную» и идёт дальше.")
-        info("Alif: пуши отмен не слушаем. Без чека сделка уйдёт в ожидание.")
+        info("Alif: сверка на экране, сразу «Оплатить», потом ожидание чека.")
+        info(
+            "Alif: пуши отмен не слушаем. Без чека не отменяем — "
+            "ждём, потом чек или отмена из ожидания."
+        )
     if session is not None:
         info(f"Профиль: {session.profile.name}")
     else:
@@ -183,19 +208,18 @@ async def run_pipeline(
         run_completion = comp_cfg.get("enabled", True) and pipe_cfg.get(
             "run_completion_after_batch", True
         )
-        if eze:
-            from core.deals_ui_local import pipeline_ui_dry_stop
+        from core.deals_ui_local import pipeline_ui_dry_stop
 
-            if pipeline_ui_dry_stop():
-                run_completion = False
-                info("EZE: тест до SMS — чеки не грузим")
-            elif run_completion:
-                info("e.hz: чеки как HZ — overlay + банк")
-            else:
-                info("EZE: фаза чеков выключена")
-        elif api_enabled and not api_flow.get("run_completion"):
-            run_completion = False
-            info("API-флоу: закрытие не трогаем — сверка руками")
+        paid = any(not getattr(row, "dry_stop", False) for row in accepted_deals)
+        run_completion, skip_msg = want_receipts_after_bank(
+            enabled=run_completion,
+            eze=eze,
+            dry_stop=pipeline_ui_dry_stop(),
+            api_skip=bool(api_enabled and not api_flow.get("run_completion")),
+            paid=paid,
+        )
+        if skip_msg:
+            info(skip_msg)
         if run_completion and accepted_deals:
             raise_if_stopped()
             set_automation_phase("completion")

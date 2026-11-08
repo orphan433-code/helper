@@ -11,8 +11,8 @@ from playwright.async_api import Page
 from bank.activ_rates import ActivRates, wait_for_activ_rates
 from core.deal_bridge import save_pending_deal
 from core.deals_ui_local import (
+    dry_stop_limits_to_one_deal,
     pipeline_ui_bin_prefixes,
-    pipeline_ui_dry_stop,
     pipeline_ui_skip_bog,
     pipeline_ui_skip_tbc,
     pipeline_ui_skip_tjk,
@@ -34,11 +34,13 @@ from platcore.api_accept import (
     _row_fiat_code,
     _row_holder,
     _row_usdt,
+    _row_skip_label,
     _skip_row,
     print_buy_dump,
 )
 from platcore.api_client import (
     fetch_deal_buy,
+    fetch_find_new,
     fetch_find_new_rows,
     put_accept,
     resolve_token,
@@ -68,7 +70,31 @@ _EZE_VERIFY_PAUSE_SEC = 2.0
 
 
 def _row_ids(rows: list[dict[str, Any]]) -> set[str]:
-    return {str(row.get("_id") or "") for row in rows if row.get("_id")}
+    keys: set[str] = set()
+    for row in rows:
+        for field in ("_id", "orderId", "id"):
+            val = str(row.get(field) or "").strip()
+            if val:
+                keys.add(val)
+    return keys
+
+
+def eze_buy_shows_taken(buy: Any) -> bool:
+    """GET /buy после лживого 400: карта на месте — accept прошёл."""
+    if not isinstance(buy, dict):
+        return False
+    cred = buy.get("credentials") if isinstance(buy.get("credentials"), dict) else {}
+    if cred.get("accountNumber") or cred.get("ownerName"):
+        return True
+    status = str(buy.get("status") or buy.get("dealStatus") or "").casefold()
+    status = status.replace("_", "").replace("-", "")
+    return status in {
+        "pending",
+        "accepted",
+        "inprogress",
+        "waitpayment",
+        "processing",
+    }
 
 
 def eze_accept_looks_taken(
@@ -76,43 +102,67 @@ def eze_accept_looks_taken(
     *,
     pending_ids: set[str],
     new_ids: set[str],
+    order_id: str = "",
 ) -> bool:
     """EasySend часто отвечает 400, хотя PUT /accept уже прошёл."""
-    if not deal_id:
+    keys = {k for k in (deal_id, order_id) if k}
+    if not keys:
         return False
-    if deal_id in pending_ids:
+    if keys & pending_ids:
         return True
-    if deal_id in new_ids:
+    if keys & new_ids:
         return False
     return True
 
 
-async def _fetch_pending_and_new(
+def pending_edge_pages(total: int, limit: int) -> list[int]:
+    """Первая и последняя страница pending. Только что принятая — с краю."""
+    size = max(1, int(limit or 1))
+    last = max(1, (max(0, int(total)) + size - 1) // size)
+    if last == 1:
+        return [1]
+    return [1, last]
+
+
+async def _fetch_pending_edges(
     base_url: str,
     token: str,
     order_id: str,
-) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-    last: Exception | None = None
+) -> list[dict[str, Any]]:
+    """Pending как на pay-out?status=pending, без выгрузки всего списка."""
+    last_exc: Exception | None = None
     for attempt in range(1, _EZE_VERIFY_ATTEMPTS + 1):
         try:
-            pending = await asyncio.to_thread(
-                fetch_find_new_rows, base_url, token, status="pending"
+            first = await asyncio.to_thread(
+                fetch_find_new, base_url, token, status="pending", page_no=1
             )
-            news = await asyncio.to_thread(
-                fetch_find_new_rows, base_url, token, status="new"
-            )
-            return pending, news
+            rows = list(first.get("rows") or [])
+            meta = first.get("meta") if isinstance(first.get("meta"), dict) else {}
+            total = int(meta.get("total") or len(rows))
+            limit = int(meta.get("limit") or 100)
+            pages = pending_edge_pages(total, limit)
+            for page in pages[1:]:
+                extra = await asyncio.to_thread(
+                    fetch_find_new,
+                    base_url,
+                    token,
+                    status="pending",
+                    page_no=page,
+                    limit=limit,
+                )
+                rows.extend(extra.get("rows") or [])
+            return rows
         except PanicError as exc:
-            last = exc
+            last_exc = exc
             if attempt < _EZE_VERIFY_ATTEMPTS:
                 warn(
-                    f"EZE проверка {order_id}: {exc} — "
+                    f"EZE pending {order_id}: {exc} — "
                     f"повтор {attempt}/{_EZE_VERIFY_ATTEMPTS}"
                 )
                 await asyncio.sleep(_EZE_VERIFY_PAUSE_SEC * attempt)
     raise PanicError(
-        f"EZE {order_id}: не проверил pending/new ({last}). "
-        "Accept мог пройти — проверь сделку в кабинете"
+        f"EZE {order_id}: не проверил pending ({last_exc}). "
+        "Accept мог пройти — https://e.hz.temkitemki.work/pay-out?status=pending"
     )
 
 
@@ -127,18 +177,15 @@ async def confirm_eze_put_accept(
     if code in _EZE_ACCEPT_OK:
         ok(f"EZE PUT /accept {order_id} → {code}")
         return
-    if code in _EZE_ACCEPT_LIE:
-        warn(f"EZE PUT /accept {order_id} HTTP {code} — проверяю pending/new")
-        pending, news = await _fetch_pending_and_new(base_url, token, order_id)
-        if eze_accept_looks_taken(
-            deal_id,
-            pending_ids=_row_ids(pending),
-            new_ids=_row_ids(news),
-        ):
-            warn(
-                f"EZE соврала HTTP {code}, сделка {order_id} принята — едем дальше"
-            )
-            return
+    if code not in _EZE_ACCEPT_LIE:
+        raise PanicError(f"PUT /accept {deal_id}: HTTP {code}")
+    warn(f"EZE PUT /accept {order_id} HTTP {code} — смотрю pending")
+    pending = await _fetch_pending_edges(base_url, token, order_id)
+    if {deal_id, order_id} & _row_ids(pending):
+        warn(
+            f"EZE соврала HTTP {code}, {order_id} уже в pending — едем дальше"
+        )
+        return
     raise PanicError(f"PUT /accept {deal_id}: HTTP {code}")
 
 
@@ -323,7 +370,7 @@ async def accept_deals_loop_eze(
     val_cfg = cfg["validation"]
 
     max_deals = int(pipe_cfg.get("max_deals_per_run") or flow.get("max_deals") or 5)
-    if pipeline_ui_dry_stop():
+    if dry_stop_limits_to_one_deal():
         max_deals = 1
         info("Тест: одна сделка, стоп до SMS / оплаты")
     max_empty_passes = max(1, int(pipe_cfg.get("max_empty_list_passes", 2)))
@@ -394,10 +441,7 @@ async def accept_deals_loop_eze(
                 skip_tjk=skip_tjk,
             )
             if skip:
-                info(
-                    f"Пропуск: {deal_id[:8]}… "
-                    f"{_row_fiat_code(row)} {_row_usdt(row):g} USDT — {skip}"
-                )
+                info(f"Пропуск: {_row_skip_label(row)} — {skip}")
                 seen.add(deal_id)
                 continue
 

@@ -17,7 +17,11 @@ from platcore.eze_amounts import (  # noqa: E402
     tjs_for_visa,
     visa_usd_net,
 )
-from platcore.eze_accept import eze_accept_looks_taken  # noqa: E402
+from platcore.eze_accept import (  # noqa: E402
+    eze_accept_looks_taken,
+    eze_buy_shows_taken,
+    pending_edge_pages,
+)
 from platcore.eze_xe import parse_xe_eur, xe_rate_parts  # noqa: E402
 
 RATES = ActivRates(
@@ -124,6 +128,31 @@ class EzeAcceptLieTests(unittest.TestCase):
         self.assertTrue(
             eze_accept_looks_taken("abc", pending_ids=set(), new_ids=set())
         )
+
+    def test_order_id_in_pending(self) -> None:
+        self.assertTrue(
+            eze_accept_looks_taken(
+                "mongo-id",
+                pending_ids={"B70785924431"},
+                new_ids=set(),
+                order_id="B70785924431",
+            )
+        )
+
+    def test_buy_with_card_means_taken(self) -> None:
+        self.assertTrue(
+            eze_buy_shows_taken(
+                {"credentials": {"accountNumber": "4111111111111111"}}
+            )
+        )
+        self.assertFalse(eze_buy_shows_taken({"credentials": {}}))
+        self.assertFalse(eze_buy_shows_taken(None))
+
+    def test_pending_edges_first_and_last(self) -> None:
+        self.assertEqual(pending_edge_pages(40, 100), [1])
+        self.assertEqual(pending_edge_pages(250, 100), [1, 3])
+        self.assertEqual(pending_edge_pages(100, 100), [1])
+        self.assertEqual(pending_edge_pages(101, 100), [1, 2])
 
 
 if __name__ == "__main__":

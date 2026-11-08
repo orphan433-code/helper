@@ -153,12 +153,18 @@ def _alif_state() -> dict[str, Any]:
         "skip_tbc": bool(block.get("skip_tbc", True)),
         "skip_bog": bool(block.get("skip_bog", True)),
         "skip_tjk": bool(block.get("skip_tjk", True)),
+        "pay_currency": (
+            "tjs"
+            if str(block.get("pay_currency") or "").strip().lower() == "tjs"
+            else "usd"
+        ),
+        "dry_stop_before_pay": bool(block.get("dry_stop_before_pay", False)),
         "bin_toggles": {p: bool(toggles.get(p)) for p in PIPELINE_BIN_PREFIXES},
     }
 
 
 def _alif_waiting_public() -> list[dict[str, Any]]:
-    from completion.alif_wait import list_waiting
+    from completion.alif_wait import list_waiting, waiting_needs_video
 
     fields = (
         "order_id",
@@ -171,7 +177,12 @@ def _alif_waiting_public() -> list[dict[str, Any]]:
         "index",
         "needs_video",
     )
-    return [{key: row.get(key) for key in fields} for row in list_waiting()]
+    out: list[dict[str, Any]] = []
+    for row in list_waiting():
+        item = {key: row.get(key) for key in fields}
+        item["needs_video"] = waiting_needs_video(row)
+        out.append(item)
+    return out
 
 
 def _save_alif_from_body(
@@ -189,8 +200,14 @@ def _save_alif_from_body(
     skip_tbc: bool | None = None,
     skip_bog: bool | None = None,
     skip_tjk: bool | None = None,
+    pay_currency: str | None = None,
+    dry_stop_before_pay: bool | None = None,
 ) -> str:
-    from core.deals_ui_local import _patch_section, alif_saved_block
+    from core.deals_ui_local import (
+        _patch_section,
+        alif_saved_block,
+        normalize_alif_pay_currency,
+    )
     from core.decline_hosts import normalize_decline_service
 
     current = alif_saved_block()
@@ -217,6 +234,14 @@ def _save_alif_from_body(
         skip_tbc=bool(current.get("skip_tbc", True) if skip_tbc is None else skip_tbc),
         skip_bog=bool(current.get("skip_bog", True) if skip_bog is None else skip_bog),
         skip_tjk=bool(current.get("skip_tjk", True) if skip_tjk is None else skip_tjk),
+        pay_currency=normalize_alif_pay_currency(
+            current.get("pay_currency") if pay_currency is None else pay_currency
+        ),
+        dry_stop_before_pay=bool(
+            current.get("dry_stop_before_pay", False)
+            if dry_stop_before_pay is None
+            else dry_stop_before_pay
+        ),
         bin_toggles=toggles,
     )
     return host
@@ -834,6 +859,8 @@ class TzkApi:
         skip_tbc: bool | None = None,
         skip_bog: bool | None = None,
         skip_tjk: bool | None = None,
+        pay_currency: str | None = None,
+        dry_stop_before_pay: bool | None = None,
     ) -> dict[str, Any]:
         if self._running:
             return self._err("Уже выполняется")
@@ -855,6 +882,8 @@ class TzkApi:
                 skip_tbc=skip_tbc,
                 skip_bog=skip_bog,
                 skip_tjk=skip_tjk,
+                pay_currency=pay_currency,
+                dry_stop_before_pay=dry_stop_before_pay,
             )
         try:
             cfg = load_config()
@@ -938,6 +967,8 @@ class TzkApi:
         skip_tbc: bool | None,
         skip_bog: bool | None,
         skip_tjk: bool | None,
+        pay_currency: str | None = None,
+        dry_stop_before_pay: bool | None = None,
     ) -> dict[str, Any]:
         try:
             deals = int(max_deals or 5)
@@ -967,14 +998,19 @@ class TzkApi:
                 skip_tbc=skip_tbc,
                 skip_bog=skip_bog,
                 skip_tjk=skip_tjk,
+                pay_currency=pay_currency,
+                dry_stop_before_pay=dry_stop_before_pay,
             )
         except (ValueError, TypeError) as exc:
             return self._err(f"Некорректное значение: {exc}")
         self._status = "Alif: обрабатываю сделки…"
         self._clear_receipt_progress()
         self._set_running(True, "pipeline")
+        from core.deals_ui_local import alif_pay_currency
+
+        pay = "USD" if alif_pay_currency() == "usd" else "TJS"
         self._push_log(
-            f"Alif: цикл как Activ, якоря временные ({host.upper()}, до {deals} сделок)",
+            f"Alif {pay}: цикл как Activ ({host.upper()}, до {deals} сделок)",
             service="pipeline",
             status="section",
         )
@@ -1809,6 +1845,8 @@ class TzkApi:
         skip_tbc: bool | None = None,
         skip_bog: bool | None = None,
         skip_tjk: bool | None = None,
+        pay_currency: str | None = None,
+        dry_stop_before_pay: bool | None = None,
     ) -> dict[str, Any]:
         try:
             deals = int(max_deals or 5)
@@ -1838,6 +1876,8 @@ class TzkApi:
                 skip_tbc=skip_tbc,
                 skip_bog=skip_bog,
                 skip_tjk=skip_tjk,
+                pay_currency=pay_currency,
+                dry_stop_before_pay=dry_stop_before_pay,
             )
         except (ValueError, TypeError) as exc:
             return self._err(f"Некорректное значение: {exc}")
@@ -1921,7 +1961,9 @@ class TzkApi:
         proof = Path(proof_path)
         if not proof.is_file():
             raise RuntimeError(f"Нет чека {proof}")
-        needs_video = bool(row.get("needs_video"))
+        from completion.alif_wait import waiting_needs_video
+
+        needs_video = waiting_needs_video(row)
         video = Path(video_path) if str(video_path or "").strip() else None
         if needs_video and (video is None or not video.is_file()):
             raise RuntimeError("Крупная сделка: нужен чек и видео")
@@ -2127,6 +2169,8 @@ class TzkApi:
         mode = self._job_mode
         if text.startswith("EZE курс"):
             mode = "eze_rates"
+        elif text.startswith("Alif сверка"):
+            mode = "alif_pay"
         elif text.startswith("Тест:"):
             mode = "dry_stop"
         self._confirm_ui_mode = mode

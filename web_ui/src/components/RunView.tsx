@@ -114,6 +114,8 @@ export function RunView({ bank = "activ" }: { bank?: "activ" | "alif" }) {
             s.skipTbc,
             s.skipBog,
             s.skipTjk,
+            s.alifPayCurrency,
+            s.dryStopBeforePay,
           )
         : api().save_settings(
             Math.max(1, s.maxDeals || 1),
@@ -229,6 +231,8 @@ export function RunView({ bank = "activ" }: { bank?: "activ" | "alif" }) {
           s.skipTbc,
           s.skipBog,
           s.skipTjk,
+          bank === "alif" ? s.alifPayCurrency : undefined,
+          bank === "alif" ? s.dryStopBeforePay : undefined,
         ),
       err,
     );
@@ -295,7 +299,7 @@ export function RunView({ bank = "activ" }: { bank?: "activ" | "alif" }) {
 
   const hz = s.pipelineService !== "eze";
   const uhodyatBins = uhodyatBinCodes(s.pipelineBinList);
-  const filterFacts = pipelineFacts(s, hz, uhodyatBins);
+  const filterFacts = pipelineFacts(s, hz, uhodyatBins, bank);
 
   return (
     <BlurFade delay={0.05} inView>
@@ -404,6 +408,24 @@ export function RunView({ bank = "activ" }: { bank?: "activ" | "alif" }) {
                   ]}
                 />
               </Field>
+              {bank === "alif" && (
+                <Field label="Оплата">
+                  <Segmented
+                    value={s.alifPayCurrency ?? "usd"}
+                    disabled={running}
+                    onChange={(id) => patch({ alifPayCurrency: id })}
+                    options={[
+                      { id: "usd" as const, label: "Доллары" },
+                      { id: "tjs" as const, label: "Сомони" },
+                    ]}
+                  />
+                  <p className="text-[11px] leading-snug text-muted-foreground">
+                    {s.alifPayCurrency === "tjs"
+                      ? "В банк: Alif USD в сомони. Сверка — I give USD."
+                      : "В банк: I give USD. OCR сверка на «Оплатить», без модалки."}
+                  </p>
+                </Field>
+              )}
 
               <div className="grid gap-3 sm:grid-cols-3">
                 <Field label="Сделок">
@@ -451,7 +473,9 @@ export function RunView({ bank = "activ" }: { bank?: "activ" | "alif" }) {
               </RippleButton>
               {bank === "alif" && (
                 <p className="text-xs text-muted-foreground">
-                  Alif: «Оплатить» на телефоне, дальше чек или ожидание.
+                  {s.alifPayCurrency === "tjs"
+                    ? "Alif сомони: ввод TJS, сверка USD, сразу «Оплатить», дальше чек."
+                    : "Alif USD: ввод I give, сверка на экране, сразу «Оплатить»."}
                 </p>
               )}
 
@@ -713,8 +737,18 @@ function pipelineFacts(
   s: ReturnType<typeof useConsole.getState>["settings"],
   hz: boolean,
   uhodyatBins: string[],
+  bank: "activ" | "alif" = "activ",
 ): { label: string; value: string }[] {
   const facts: { label: string; value: string }[] = [];
+  if (bank === "alif") {
+    facts.push({
+      label: "оплата",
+      value: s.alifPayCurrency === "tjs" ? "сомони" : "доллары",
+    });
+    if (s.dryStopBeforePay) {
+      facts.push({ label: "банк", value: "сверка в UI" });
+    }
+  }
 
   if (s.allowVisa && s.allowMastercard) facts.push({ label: "карты", value: "Visa и MC" });
   else if (s.allowVisa) facts.push({ label: "карты", value: "Visa" });

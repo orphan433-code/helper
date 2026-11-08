@@ -307,6 +307,7 @@ type Settings = {
   acceptNamesMax: string;
   acceptNamesMinAmt: string;
   acceptNamesMaxAmt: string;
+  alifPayCurrency: "tjs" | "usd";
 };
 
 type ConsoleState = {
@@ -412,6 +413,9 @@ function applyAlifSettings(
     skipTjk: raw.skip_tjk !== false,
     pipelineBinList: binList,
     pipelineBins,
+    alifPayCurrency:
+      String(raw.pay_currency || "usd").toLowerCase() === "tjs" ? "tjs" : "usd",
+    dryStopBeforePay: raw.dry_stop_before_pay !== false,
   };
 }
 
@@ -510,6 +514,7 @@ export const useConsole = create<ConsoleState>((set, get) => ({
     acceptNamesMax: "5",
     acceptNamesMinAmt: "",
     acceptNamesMaxAmt: "",
+    alifPayCurrency: "usd",
   },
   alifSettings: null,
   pipeline: emptyProgress("Ход работы"),
