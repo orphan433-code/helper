@@ -199,11 +199,16 @@ async def read_owner_field(container: Locator | Page) -> str:
 
 
 async def _hz_calc_roots(container: Locator | Page, page: Page | None = None) -> list[Locator]:
+    # data-sig бывает пустой, пока курс не проставился. Сам #hz-calc всё равно читаем.
     roots: list[Locator] = []
-    for loc in (
+    locs: list[Locator] = [
         container.locator("#hz-calc[data-sig], [data-hz][data-sig]"),
-        *((page.locator("#hz-calc[data-sig]:visible"),) if page is not None else ()),
-    ):
+        container.locator("#hz-calc"),
+    ]
+    if page is not None:
+        locs.append(page.locator("#hz-calc[data-sig]:visible"))
+        locs.append(page.locator("#hz-calc:visible"))
+    for loc in locs:
         for i in range(await loc.count()):
             el = loc.nth(i)
             try:
@@ -234,7 +239,7 @@ async def _read_hz_calc_raw_in_hz_calc(
 ) -> str | None:
     """Значение поля hz-calc по подписи — в т.ч. «set rate» до появления суммы."""
     for root in await _hz_calc_roots(container, page):
-        labels = root.locator("div.css-vot4m")
+        labels = root.locator(_LABEL_SEL)
         for i in range(await labels.count()):
             label_el = labels.nth(i)
             text = await _read_label_text(label_el)
@@ -283,11 +288,17 @@ async def _hz_calc_has_label(
     page: Page | None = None,
 ) -> bool:
     for root in await _hz_calc_roots(container, page):
-        labels = root.locator("div.css-vot4m")
+        labels = root.locator(_LABEL_SEL)
         for i in range(await labels.count()):
             text = await _read_label_text(labels.nth(i))
             if label_re.search(text):
                 return True
+        try:
+            blob = await root.inner_text()
+        except Exception:
+            blob = ""
+        if blob and label_re.search(blob):
+            return True
     return False
 
 
@@ -425,6 +436,95 @@ async def select_alif_hz_calc(page: Page) -> None:
     )
 
 
+async def _peek_activ_tjs(
+    root: Locator | Page,
+    *,
+    page: Page | None = None,
+) -> str | None:
+    raw = await _read_labeled_in_hz_calc(root, _HZ_LABEL_ACTIV_TO, page=page)
+    if raw:
+        return raw
+    raw = await try_read_tjs_field(root, page=page)
+    if raw:
+        return raw
+    try:
+        blob = await root.inner_text()
+    except Exception:
+        blob = ""
+    match = _TJS_INNER_RE.search(blob or "")
+    if match:
+        return f"{match.group(1).strip()} TJS"
+    return None
+
+
+def parse_hz_calc_shown_text(blob: str, *, alif: bool = False) -> dict[str, str] | None:
+    """Цифры с экрана hz-calc, даже если POST /_hz/ledger не сохранился."""
+    text = re.sub(r"[ \t]+", " ", blob or "")
+    give = re.search(
+        r"(?is)(?:^|\n)\s*I give\s*\n+\s*([\d][\d\s.,]*)\s*(USD|EUR|GEL)\b",
+        text,
+    )
+    if give is None:
+        give = re.search(
+            r"(?i)I give\s+([\d][\d\s.,]*)\s*(USD|EUR|GEL)\b",
+            text,
+        )
+    if alif:
+        tjs = re.search(
+            r"(?i)Alif\s+USD\s+([\d][\d\s.,]*)\s*TJS\b",
+            text,
+        )
+        bank = "alif"
+    else:
+        tjs = _TJS_INNER_RE.search(text)
+        bank = "activ"
+    if give is None or tjs is None:
+        return None
+    give_raw = f"{give.group(1).strip()} {give.group(2).upper()}"
+    tjs_raw = f"{tjs.group(1).strip()} TJS"
+    if not is_parseable_amount(give_raw) or not is_parseable_amount(tjs_raw):
+        return None
+    give_val, give_cur = parse_amount(give_raw)
+    tjs_val, _tjs_cur = parse_amount(tjs_raw)
+    return {
+        "tjs": f"{tjs_val:.2f}",
+        "give_amt": f"{give_val:.2f}",
+        "give_cur": give_cur.lower(),
+        "bank": bank,
+    }
+
+
+async def read_hz_calc_shown_amounts(page: Page) -> dict[str, str] | None:
+    from core.payout_bank import is_alif
+
+    root = page.locator("#hz-calc").first
+    try:
+        blob = await root.inner_text()
+    except Exception:
+        blob = ""
+    parsed = parse_hz_calc_shown_text(blob, alif=is_alif())
+    if parsed:
+        return parsed
+    igive = await _read_hz_calc_raw_in_hz_calc(
+        root, _HZ_LABEL_I_GIVE_EXACT, page=page
+    )
+    tjs_raw = await try_read_tjs_field(root, page=page)
+    if not igive or not tjs_raw:
+        return None
+    if not is_parseable_amount(igive) or not is_parseable_amount(tjs_raw):
+        return None
+    give_val, give_cur = parse_amount(igive)
+    tjs_val, tjs_cur = parse_amount(tjs_raw)
+    if give_cur.lower() not in ("usd", "eur", "gel") or tjs_cur.upper() != "TJS":
+        return None
+    return {
+        "tjs": f"{tjs_val:.2f}",
+        "give_amt": f"{give_val:.2f}",
+        "give_cur": give_cur.lower(),
+        "bank": "alif" if is_alif() else "activ",
+    }
+
+
 async def select_activ_hz_calc(page: Page) -> None:
     """Вкладка Activ. Прошлый заход Alif оставляет виджет на Alif в том же профиле."""
     from core.payout_bank import is_alif
@@ -440,20 +540,31 @@ async def select_activ_hz_calc(page: Page) -> None:
         await page.evaluate("() => localStorage.setItem('hz_bank', 'activ')")
     except Exception:
         pass
+    already = await _peek_activ_tjs(root, page=page)
+    if already:
+        print(f"[PlatCore] hz-calc Activ: {already}")
+        return
     chip = root.get_by_role("button", name=re.compile(r"^Activ$"))
     if await chip.count() == 0:
         chip = root.get_by_text(re.compile(r"^Activ$"))
     if await chip.count() == 0:
         raise PanicError("hz-calc: нет кнопки Activ")
     await chip.first.click(timeout=5_000)
-    deadline = time.monotonic() + 8
+    deadline = time.monotonic() + 20
     while time.monotonic() < deadline:
-        raw = await _read_labeled_in_hz_calc(root, _HZ_LABEL_ACTIV_TO, page=page)
+        raw = await _peek_activ_tjs(root, page=page)
         if raw:
             print(f"[PlatCore] hz-calc Activ: {raw}")
             return
         await page.wait_for_timeout(200)
-    raise PanicError("hz-calc: после кнопки Activ нет строки «Activ to»")
+    try:
+        dump = re.sub(r"\s+", " ", (await root.inner_text()).strip())[:240]
+    except Exception:
+        dump = ""
+    raise PanicError(
+        "hz-calc: после кнопки Activ нет строки «Activ to»"
+        + (f" (на виджете: {dump})" if dump else "")
+    )
 
 
 async def try_read_tjs_field(
@@ -778,7 +889,7 @@ async def _debug_hz_calc_fields(
     """Все подписи hz-calc на экране — для отладки EUR."""
     parts: list[str] = []
     for root in await _hz_calc_roots(container, page):
-        labels = root.locator("div.css-vot4m")
+        labels = root.locator(_LABEL_SEL)
         for i in range(await labels.count()):
             label_el = labels.nth(i)
             label = (await _read_label_text(label_el)).replace("\n", " ")

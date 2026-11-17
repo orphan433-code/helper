@@ -532,6 +532,40 @@ class AlifUsdInputTests(unittest.TestCase):
         self.assertIsNone(_HZ_LABEL_ALIF_USD.search("Alif"))
         self.assertIsNone(_HZ_LABEL_ALIF_USD.search("Alif TJS"))
 
+    def test_activ_to_visa_row_from_overlay(self) -> None:
+        from platcore.card import _HZ_LABEL_ACTIV_TO, _TJS_INNER_RE
+
+        blob = "Alif Activ Spitamen I give 571.26 USD Activ to Visa 5278.45 TJS"
+        self.assertTrue(_HZ_LABEL_ACTIV_TO.search("Activ to Visa"))
+        match = _TJS_INNER_RE.search(blob)
+        self.assertIsNotNone(match)
+        self.assertEqual(match.group(1).replace(" ", ""), "5278.45")
+
+    def test_parse_hz_calc_shown_text_when_ledger_null(self) -> None:
+        from platcore.card import parse_hz_calc_shown_text
+
+        blob = (
+            "Alif\nActiv\nSpitamen\nI give\n\n544.29 USD\n\n"
+            "Activ to Visa\n\n5029.24 TJS\n\nSave"
+        )
+        shown = parse_hz_calc_shown_text(blob, alif=False)
+        self.assertEqual(
+            shown,
+            {
+                "tjs": "5029.24",
+                "give_amt": "544.29",
+                "give_cur": "usd",
+                "bank": "activ",
+            },
+        )
+        alif = parse_hz_calc_shown_text(
+            "I give 89.48 USD\nAlif USD 828.59 TJS",
+            alif=True,
+        )
+        self.assertEqual(alif["bank"], "alif")
+        self.assertEqual(alif["give_amt"], "89.48")
+        self.assertEqual(alif["tjs"], "828.59")
+
     def test_pay_currency_normalize(self) -> None:
         from core.deals_ui_local import normalize_alif_pay_currency
 

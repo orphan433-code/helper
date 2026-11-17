@@ -1,4 +1,4 @@
-"""Accept через HTTP, как редирект. Суммы только из GET /_hz/ledger.
+"""Accept через HTTP, как редирект. Суммы из GET /_hz/ledger, иначе с hz-calc.
 
 Включается api_flow.enabled. Старый клик-Accept не трогает. Окно не открываем.
 """
@@ -407,7 +407,7 @@ def print_bank_preview(
     else:
         info(f"  ВВОД      : {tjs_raw} TJS")
         info(f"  СВЕРКА    : {give_raw} {give_cur}")
-    info("  источник  : GET /_hz/ledger (без токена)")
+    info("  источник  : GET /_hz/ledger или hz-calc на экране")
     info("")
 
 
@@ -496,20 +496,38 @@ async def accept_one_via_api(
 
     buy = await asyncio.to_thread(fetch_deal_buy, base_url, token, deal_id)
     print_buy_dump(row, buy)
-    # GET без записи = {"record":null}. Пишет фронт POST /_hz/ledger — не мы.
-    await prime_hz_ledger(cfg, base_url, deal_id, token, order_id)
+    # GET без записи = {"record":null}. Фронт POST часто 400 — тогда цифры с виджета.
+    shown = await prime_hz_ledger(cfg, base_url, deal_id, token, order_id)
     ledger = await asyncio.to_thread(fetch_hz_ledger, base_url, None, order_id)
     if not (ledger and ledger.get("tjs") and ledger.get("give_amt")):
-        ledger = await _wait_ledger(base_url, None, order_id)
+        if shown and shown.get("tjs") and shown.get("give_amt"):
+            warn(
+                f"GET /_hz/ledger?deal={order_id} record=null — "
+                "беру I give / TJS с виджета"
+            )
+            ledger = dict(shown)
+            ledger.setdefault("deal_id", order_id)
+            ledger.setdefault("source", "hz-calc")
+        else:
+            ledger = await _wait_ledger(base_url, None, order_id)
     if not (ledger and ledger.get("tjs") and ledger.get("give_amt")):
         raise PanicError(
-            f"GET /_hz/ledger?deal={order_id} record=null — фронт не записал POST"
+            f"GET /_hz/ledger?deal={order_id} record=null — "
+            "и на виджете нет I give / TJS"
         )
     deal, tjs_raw, give_raw, give_cur = _deal_from_ledger(
         row=row, buy=buy, ledger=ledger
     )
     requisites_in_run[key] = deal_index
-    save_pending_deal(deal, order_id=order_id, amount_eur_source="GET /_hz/ledger")
+    save_pending_deal(
+        deal,
+        order_id=order_id,
+        amount_eur_source=(
+            "hz-calc"
+            if str(ledger.get("source") or "") == "hz-calc"
+            else "GET /_hz/ledger"
+        ),
+    )
     fiat_amt = deal.amount_check
     fiat_cur = deal.amount_check_currency or ""
     ledger_snap = {

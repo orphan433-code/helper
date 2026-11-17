@@ -198,17 +198,22 @@ async def _token_from_headless(cfg: dict, base_url: str) -> str | None:
             await context.close()
 
 
+def _ledger_like(rec: Any) -> dict[str, Any] | None:
+    if not isinstance(rec, dict):
+        return None
+    if rec.get("tjs") and rec.get("give_amt"):
+        return rec
+    return None
+
+
 async def prime_hz_ledger(
     cfg: dict,
     base_url: str,
     deal_id: str,
     token: str,
     order_id: str,
-) -> bool:
-    """Chrome (headless из config): сделка → Approve → hz-calc POST.
-
-    Approve часто ещё disabled после goto — ждём + reload-ретраи.
-    """
+) -> dict[str, Any] | None:
+    """Chrome: Approve → hz-calc. Возвращает суммы с POST/экрана, если GET пуст."""
     from core.human import parse_human_timing
     from platcore.completion import ensure_completion_deal_ready
     from core.payout_bank import is_alif
@@ -238,7 +243,8 @@ async def prime_hz_ledger(
             )
         except Exception as exc:
             warn(f"hz-calc: профиль занят ({exc}). Закрой другой Chrome с CNY")
-            return False
+            return None
+        shown: dict[str, Any] | None = None
         try:
             page = context.pages[0] if context.pages else await context.new_page()
 
@@ -332,8 +338,25 @@ async def prime_hz_ledger(
 
                         await select_activ_hz_calc(page)
                     posted = True
-                    info("hz-calc: виджет готов — ledger с GET, Approve ещё раз не жму")
+                    info("hz-calc: виджет готов — суммы с экрана, если GET пуст")
                     await page.wait_for_timeout(400)
+                    from platcore.card import read_hz_calc_shown_amounts
+
+                    scraped = await read_hz_calc_shown_amounts(page)
+                    posted_rec = None
+                    for rec in reversed(ledger_posts):
+                        posted_rec = _ledger_like(rec)
+                        if posted_rec:
+                            break
+                    shown = posted_rec or scraped
+                    if posted_rec and scraped:
+                        shown = {**scraped, **posted_rec}
+                    if shown:
+                        info(
+                            "hz-calc: на экране "
+                            f"{shown.get('give_amt')} {shown.get('give_cur')} / "
+                            f"{shown.get('tjs')} TJS"
+                        )
                     break
                 except Exception as exc:
                     warn(
@@ -352,11 +375,13 @@ async def prime_hz_ledger(
             except Exception:
                 pass
             await context.close()
-    if posted:
+    if shown:
+        info("hz-calc: виджет готов, GET ledger если пуст — возьму с экрана")
+    elif posted:
         info("hz-calc: виджет готов, суммы возьму с GET /_hz/ledger")
     else:
         warn("hz-calc: виджет не собрался — GET ledger может быть пустой")
-    return posted
+    return shown
 
 
 def token_works(base_url: str, token: str) -> bool:
