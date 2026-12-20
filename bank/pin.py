@@ -69,6 +69,83 @@ def _all_same_tap(points: list[tuple[float, float]]) -> bool:
     return all(int(round(x)) == x0 and int(round(y)) == y0 for x, y in points)
 
 
+def _runs(flags: list[bool], min_len: int) -> list[tuple[int, int]]:
+    """Непрерывные участки True длиной ≥ min_len → [(start, end), …]."""
+    out: list[tuple[int, int]] = []
+    start: int | None = None
+    for i, on in enumerate(flags + [False]):
+        if on and start is None:
+            start = i
+        elif not on and start is not None:
+            if i - start >= min_len:
+                out.append((start, i - 1))
+            start = None
+    return out
+
+
+def keypad_from_circles(
+    image,
+    capture: tuple[int, int, int, int],
+    *,
+    white_min: int = 252,
+    top_ratio: float = 0.45,
+) -> list[OcrHit]:
+    """
+    PIN-клавиатура из белых кружков на сером фоне (Vision не читает
+    одиночные цифры в кружках). Сетка 3×4: 1-9, в 4-м ряду «0» по центру.
+    Возвращает OcrHit с inferred=True или [] если сетка не найдена.
+    """
+    left, top, rw, rh = capture
+    y0 = int(rh * top_ratio)
+    gray = image.convert("L").crop((0, y0, image.width, image.height))
+    w, h = gray.size
+    px = gray.load()
+    step = 2
+    min_px = max(8, w // 40)  # кружок заметно шире, чем 1/40 ширины
+
+    rows_on = []
+    for y in range(0, h, step):
+        n = sum(1 for x in range(0, w, step) if px[x, y] >= white_min)
+        rows_on.append(n * step >= min_px)
+    row_bands = _runs(rows_on, min_len=max(3, (w // 12) // step))
+    # нижняя белая панель навигации шире кружков — отсекаем полосы во всю ширину
+    bands: list[tuple[int, int]] = []
+    for a, b in row_bands:
+        ya, yb = a * step, b * step
+        mid = (ya + yb) // 2
+        n = sum(1 for x in range(0, w, step) if px[x, mid] >= white_min)
+        if n * step > w * 0.85:
+            continue
+        bands.append((ya, yb))
+    if len(bands) < 4:
+        return []
+    bands = bands[-4:] if len(bands) > 4 else bands
+
+    def _cols(ya: int, yb: int) -> list[float]:
+        # Не середина: там цифра режет кружок надвое. Берём верхнюю часть.
+        yy = min(h - 1, ya + int((yb - ya) * 0.2))
+        flags = [px[x, yy] >= white_min for x in range(w)]
+        return [(a + b) / 2 for a, b in _runs(flags, min_len=min_px)]
+
+    grid_cols = _cols(*bands[0])
+    if len(grid_cols) != 3:
+        return []
+    hits: list[OcrHit] = []
+    for r, (ya, yb) in enumerate(bands[:3]):
+        cy = (ya + yb) / 2 + y0 + top
+        for c, cx in enumerate(grid_cols):
+            hits.append(
+                OcrHit(str(r * 3 + c + 1), 1.0, cx + left, cy, 0, 0, inferred=True)
+            )
+    last = _cols(*bands[3])
+    zero_x = min(last, key=lambda x: abs(x - grid_cols[1])) if last else None
+    if zero_x is None or abs(zero_x - grid_cols[1]) > w * 0.08:
+        return []
+    cy = (bands[3][0] + bands[3][1]) / 2 + y0 + top
+    hits.append(OcrHit("0", 1.0, zero_x + left, cy, 0, 0, inferred=True))
+    return hits
+
+
 def _keypad_ocr_hits(
     image,
     capture: tuple[int, int, int, int],
@@ -102,7 +179,16 @@ def _keypad_ocr_hits(
                 digits[key] = hit
     from device.ocr import enrich_keypad_digits
 
-    return enrich_keypad_digits(text_hits + list(digits.values()))
+    hits = enrich_keypad_digits(text_hits + list(digits.values()))
+    have = {h.text.strip() for h in hits if len(h.text.strip()) == 1}
+    if not set("0123456789") <= have:
+        # Vision пропустил цифры — достраиваем по белым кружкам клавиатуры.
+        circles = keypad_from_circles(image, capture)
+        if circles:
+            hits = [
+                h for h in hits if not (len(h.text.strip()) == 1 and h.text.isdigit())
+            ] + circles
+    return hits
 
 
 def wait_for_keypad(

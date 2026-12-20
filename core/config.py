@@ -33,7 +33,9 @@ _BANK_DEFAULTS: dict = {
     "home_pin_markers": ["Введите PIN", "PIN-код", "PIN-ко"],
     "home_pin_appear_timeout_sec": 6.0,
     "home_pin_done_timeout_sec": 8.0,
-    "home_pin_attempts": 2,
+    # Банк бывает просит PIN дважды — вводим, пока экран не уйдёт (≤ N раз).
+    "home_pin_attempts": 3,
+    "home_pin_reask_timeout_sec": 4.0,
     "label_payments": "Платежи",
     "label_transfers": "Переводы",
     "label_other_countries": ["Друг стра", "Дру стра", "Друг", "дру", "стра"],

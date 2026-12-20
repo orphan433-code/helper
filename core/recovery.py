@@ -85,12 +85,21 @@ async def offer_recovery_choice(
     post_paid = is_post_payment_error(exc)
     if post_paid:
         allow_retry = False
-        title = "Оплата прошла, но не удалось нажать «На главную»"
+        pin_issue = "pin" in str(exc).lower()
+        if pin_issue:
+            title = "Оплата прошла, но PIN после «На главную» не принят"
+        else:
+            title = "Оплата прошла, но не удалось нажать «На главную»"
         if deal_index is not None:
             title = f"{title} · сделка #{deal_index}"
         detail = (
             "Перевод в банке уже выполнен. Повторять шаг нельзя — будет вторая оплата. "
-            "Вернись на главную вручную на телефоне, затем нажми «Продолжить»."
+            + (
+                "Введи PIN вручную на телефоне, дождись главной, "
+                "затем нажми «Продолжить»."
+                if pin_issue
+                else "Вернись на главную вручную на телефоне, затем нажми «Продолжить»."
+            )
         )
         extra = str(exc).strip()
         if extra:

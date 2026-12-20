@@ -689,7 +689,7 @@ def run_stage5_return_home(
 
 
 def _is_home_pin_screen(hits: list[OcrHit], markers: list[str]) -> bool:
-    """«Введите PIN-код» + цифровая клавиатура (после «На главную»)."""
+    """«Введите PIN-код» (после «На главную»); без заголовка — почти вся клавиатура."""
     digits = {
         "0" if h.text.strip() in ("O", "o") else h.text.strip()
         for h in hits
@@ -697,7 +697,8 @@ def _is_home_pin_screen(hits: list[OcrHit], markers: list[str]) -> bool:
     }
     digits &= set("0123456789")
     if find_labels(hits, markers, partial=True) is not None:
-        return len(digits) >= 3
+        # Цифры в кружках Vision часто не читает — заголовка достаточно.
+        return True
     # Заголовок не распознался — нужна почти вся клавиатура.
     return len(digits) >= 8
 
@@ -710,6 +711,8 @@ def run_stage5b_home_pin(
     """Этап 5b: после «На главную» банк может спросить PIN — вводим bank.home_pin.
 
     PIN-экрана нет за home_pin_appear_timeout_sec — сразу дальше.
+    Экран остался или появился снова (ошибка / повторный запрос) — вводим
+    ещё раз, всего не больше home_pin_attempts.
     """
     from bank.pin import PinUnlockError, unlock_pin, validate_pin
 
@@ -723,7 +726,8 @@ def run_stage5b_home_pin(
     markers = _labels(bank.get("home_pin_markers") or ["Введите PIN", "PIN-код"])
     appear_timeout = float(bank.get("home_pin_appear_timeout_sec", 6.0))
     done_timeout = float(bank.get("home_pin_done_timeout_sec", 8.0))
-    attempts = max(1, int(bank.get("home_pin_attempts", 2)))
+    reask_timeout = float(bank.get("home_pin_reask_timeout_sec", 4.0))
+    attempts = max(1, int(bank.get("home_pin_attempts", 3)))
     poll = float(bank.get("success_home_poll_sec", 0.5))
     settle = float(bank.get("post_pin_settle_sec", 0.8))
     try:
@@ -745,6 +749,8 @@ def run_stage5b_home_pin(
             print("[INFO] Этап 5b: PIN-экрана после «На главную» нет")
         return
 
+    # Банк иногда просит PIN дважды (или сбрасывает точки с ошибкой) —
+    # пока PIN-экран снова на месте, вводим ещё раз, не больше attempts.
     for attempt in range(1, attempts + 1):
         if verbose:
             print(f"[INFO] Этап 5b: PIN-экран — вводим PIN ({attempt}/{attempts})")
@@ -756,15 +762,26 @@ def run_stage5b_home_pin(
             if verbose:
                 print(f"[WARN] Этап 5b: {exc}")
 
+        gone = False
         deadline = time.monotonic() + done_timeout
         while time.monotonic() < deadline:
             time.sleep(poll)
             if not _is_home_pin_screen(scan_screen(capture), markers):
-                if settle > 0:
-                    time.sleep(settle)
-                if verbose:
-                    print("[OK] Этап 5b: PIN принят")
-                return
+                gone = True
+                break
+        if not gone:
+            if verbose:
+                print("[INFO] Этап 5b: PIN-экран остался — вводим ещё раз")
+            continue
+
+        # Ушёл — но после загрузки банк может спросить PIN повторно.
+        if _wait_pin(reask_timeout):
+            if verbose:
+                print("[INFO] Этап 5b: банк снова просит PIN")
+            continue
+        if verbose:
+            print("[OK] Этап 5b: PIN принят")
+        return
 
     raise BankPostPaymentError(
         "PIN-экран после «На главную» не ушёл — введи PIN вручную "
