@@ -10,6 +10,7 @@ Bank flow — Activ Bank (Android adb).
 Этап 3c: «Подтверждение перевода» → «Подтвердить и перевести»
 Этап 4: SMS autofill «Источник: Life …»
 Этап 5: «Детали перевода» → «На главную страницу»
+Этап 5b: «Введите PIN-код» → bank.home_pin (по умолчанию 0000) → главная
 """
 
 from __future__ import annotations

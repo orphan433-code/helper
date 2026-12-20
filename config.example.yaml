@@ -79,6 +79,9 @@ bank:
 
   # --- PIN ---
   pin: "1234"
+  # PIN на экране «Введите PIN-код» после «На главную» (этап 5b)
+  home_pin_enabled: true
+  home_pin: "0000"
 
   # --- Экран PIN (что ищем на телефоне) ---
   pin_screen_markers:

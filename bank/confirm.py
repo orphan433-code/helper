@@ -682,8 +682,94 @@ def run_stage5_return_home(
     if gap > 0:
         time.sleep(gap)
 
+    run_stage5b_home_pin(region=capture, verbose=verbose)
+
     if verbose:
         print("[OK] Этап 5: на главной — готово к следующему кругу")
+
+
+def _is_home_pin_screen(hits: list[OcrHit], markers: list[str]) -> bool:
+    """«Введите PIN-код» + цифровая клавиатура (после «На главную»)."""
+    digits = {
+        "0" if h.text.strip() in ("O", "o") else h.text.strip()
+        for h in hits
+        if len(h.text.strip()) == 1
+    }
+    digits &= set("0123456789")
+    if find_labels(hits, markers, partial=True) is not None:
+        return len(digits) >= 3
+    # Заголовок не распознался — нужна почти вся клавиатура.
+    return len(digits) >= 8
+
+
+def run_stage5b_home_pin(
+    *,
+    region: tuple[int, int, int, int] | None = None,
+    verbose: bool = True,
+) -> None:
+    """Этап 5b: после «На главную» банк может спросить PIN — вводим bank.home_pin.
+
+    PIN-экрана нет за home_pin_appear_timeout_sec — сразу дальше.
+    """
+    from bank.pin import PinUnlockError, unlock_pin, validate_pin
+
+    bank = bank_settings()
+    if not bool(bank.get("home_pin_enabled", True)):
+        return
+    capture = region if region is not None else capture_region_or_raise()
+    if capture is None:
+        raise BankFormError("capture_region не задан")
+
+    markers = _labels(bank.get("home_pin_markers") or ["Введите PIN", "PIN-код"])
+    appear_timeout = float(bank.get("home_pin_appear_timeout_sec", 6.0))
+    done_timeout = float(bank.get("home_pin_done_timeout_sec", 8.0))
+    attempts = max(1, int(bank.get("home_pin_attempts", 2)))
+    poll = float(bank.get("success_home_poll_sec", 0.5))
+    settle = float(bank.get("post_pin_settle_sec", 0.8))
+    try:
+        pin = validate_pin(str(bank.get("home_pin") or "0000"))
+    except PinUnlockError as exc:
+        raise BankPostPaymentError(f"bank.home_pin: {exc}") from exc
+
+    def _wait_pin(timeout: float) -> bool:
+        deadline = time.monotonic() + timeout
+        while True:
+            if _is_home_pin_screen(scan_screen(capture), markers):
+                return True
+            if time.monotonic() >= deadline:
+                return False
+            time.sleep(poll)
+
+    if not _wait_pin(appear_timeout):
+        if verbose:
+            print("[INFO] Этап 5b: PIN-экрана после «На главную» нет")
+        return
+
+    for attempt in range(1, attempts + 1):
+        if verbose:
+            print(f"[INFO] Этап 5b: PIN-экран — вводим PIN ({attempt}/{attempts})")
+        if settle > 0:
+            time.sleep(settle)
+        try:
+            unlock_pin(pin, region=capture, verbose=verbose, prime=False)
+        except PinUnlockError as exc:
+            if verbose:
+                print(f"[WARN] Этап 5b: {exc}")
+
+        deadline = time.monotonic() + done_timeout
+        while time.monotonic() < deadline:
+            time.sleep(poll)
+            if not _is_home_pin_screen(scan_screen(capture), markers):
+                if settle > 0:
+                    time.sleep(settle)
+                if verbose:
+                    print("[OK] Этап 5b: PIN принят")
+                return
+
+    raise BankPostPaymentError(
+        "PIN-экран после «На главную» не ушёл — введи PIN вручную "
+        "(оплата уже прошла — не повторяй перевод)"
+    )
 
 
 def run_post_transfer_steps(

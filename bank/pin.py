@@ -153,7 +153,10 @@ def unlock_pin(
     region: tuple[int, int, int, int] | None = None,
     hits: list[OcrHit] | None = None,
     verbose: bool = True,
+    prime: bool | None = None,
 ) -> None:
+    """Ввод PIN тапами. prime=False — без primer-тапа (он бьёт на 130px выше
+    первой цифры и на экране без «Activ Bank» может нажать лишнюю цифру)."""
     pin = validate_pin(pin)
     capture = region if region is not None else capture_region_or_raise()
     if capture is None:
@@ -167,7 +170,8 @@ def unlock_pin(
     if verbose:
         print("[INFO] Координаты тапов:")
     points = pin_to_taps(pin, hits, verbose=verbose)
-    prime = _prime_point(points, hits) if taps["prime_tap"] else None
+    use_prime = taps["prime_tap"] if prime is None else prime
+    prime_pt = _prime_point(points, hits) if use_prime else None
 
     repeat_first = False
     if verbose:
@@ -182,7 +186,7 @@ def unlock_pin(
         refocus_mirror=True,
         mirror_focus_sec=taps["mirror_focus_sec"],
         pre_tap_sec=taps["pre_tap_sec"],
-        prime_point=prime,
+        prime_point=prime_pt,
         prime_settle_sec=taps["prime_settle_sec"],
         first_tap_twice=repeat_first,
         first_retry_gap_sec=taps["first_retry_gap_sec"],

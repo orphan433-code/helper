@@ -27,6 +27,13 @@ _BANK_DEFAULTS: dict = {
     "pin_prime_y_offset": -130.0,
     "post_pin_settle_sec": 0.8,
     "pin_screen_found_sec": 0.8,
+    # PIN после «На главную» (экран «Введите PIN-код» перед главной).
+    "home_pin_enabled": True,
+    "home_pin": "0000",
+    "home_pin_markers": ["Введите PIN", "PIN-код", "PIN-ко"],
+    "home_pin_appear_timeout_sec": 6.0,
+    "home_pin_done_timeout_sec": 8.0,
+    "home_pin_attempts": 2,
     "label_payments": "Платежи",
     "label_transfers": "Переводы",
     "label_other_countries": ["Друг стра", "Дру стра", "Друг", "дру", "стра"],
